@@ -1,11 +1,17 @@
 # Dataset download, metric inference, and HDF5 subset loading.
 import argparse
 from pathlib import Path
-from urllib.request import urlretrieve
+from urllib.request import urlretrieve, build_opener, install_opener
+# Configure the User-Agent for compatibility with the ANN-Benchmarks server.
+# Reference: https://github.com/erikbern/ann-benchmarks/blob/main/ann_benchmarks/datasets.py
+opener = build_opener()
+opener.addheaders = [('User-Agent', 'Mozilla/5.0')]
+install_opener(opener)
 import h5py
 import numpy as np
 # ANN-Benchmarks download URLs for SIFT-128 and GloVe-100.
 DATASET_URLS = {"sift": "https://ann-benchmarks.com/sift-128-euclidean.hdf5", "glove": "https://ann-benchmarks.com/glove-100-angular.hdf5",}
+
 # Download missing ANN-Benchmarks datasets and remove incomplete downloads.
 # Input: Dataset name (sift, glove, or both) and output directory.
 # Output: HDF5 files saved locally; no return value.
