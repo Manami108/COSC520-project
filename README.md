@@ -173,11 +173,20 @@ COSC520-project/
 - LSH: Datar et al. (2004), [Locality-Sensitive Hashing Scheme Based on p-Stable Distributions](https://doi.org/10.1145/997817.997857).
 - IVF and SIFT: Jégou et al. (2011), [Product Quantization for Nearest Neighbor Search](https://doi.org/10.1109/TPAMI.2010.57).
 - HNSW: Malkov and Yashunin (2020), [Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs](https://doi.org/10.1109/TPAMI.2018.2889473).
-- Vamana: Subramanya et al. (2019), [DiskANN](https://arxiv.org/abs/1908.01410).
+- Vamana: Subramanya et al. (2019),
+  [DiskANN: Fast Accurate Billion-point Nearest Neighbor
+  Search on a Single Node](https://papers.nips.cc/paper/9527-diskann-fast-accurate-billion-point-nearest-neighbor-search-on-a-single-node).
 - Benchmarking: Aumüller et al. (2020), [ANN-Benchmarks](https://doi.org/10.1016/j.is.2019.02.006).
 - GloVe: Pennington et al. (2014), [GloVe: Global Vectors for Word Representation](https://aclanthology.org/D14-1162/).
 - RAG: Lewis et al. (2020), [Retrieval-Augmented Generation](https://arxiv.org/abs/2005.11401).
 
 Project documentation: [Milestone 1](docs/MILESTONE1.md) · [Milestone 2](docs/MILESTONE2.md).
+
+### Implementation and Code Development
+The five nearest-neighbor search algorithms were implemented in Python using NumPy, based on their original research papers, without relying on pre-built ANN search libraries.
+
+Generative AI (ChatGPT) assisted with debugging and documentation. The authors reviewed the implementations and designed and conducted the comparative experiments.
+
+The source code is distributed under the MIT License. External datasets remain subject to their respective licenses.
 
 ### If you've made it this far, congratulations! You've officially survived our README. See you at the presentation! — Mahdieh & Manami
