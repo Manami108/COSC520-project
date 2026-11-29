@@ -2,7 +2,6 @@
 from __future__ import annotations
 import heapq
 import sys
-from tkinter.tix import Select
 import numpy as np
 from .common import prepare_vectors, distances_to_query, output_distances
 
