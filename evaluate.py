@@ -1,16 +1,16 @@
+# Shared retrieval metrics, query benchmarking, and exact ground-truth caching.
 from __future__ import annotations
-
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
-
 import numpy as np
 from algorithms.knn import BruteForceKNN
-
 # Invalidate cached ground truth from before deterministic top-k tie handling.
 GROUND_TRUTH_VERSION = "2"
 
-
+# Calculate mean top-k retrieval recall across queries.
+# Input: Ground-truth and predicted neighbour ID matrices, and k.
+# Output: Mean Recall@k in [0, 1].
 def recall_at_k(ground_truth: np.ndarray, predicted: np.ndarray, k: int = 10) -> float:
     truth = np.asarray(ground_truth)
     pred = np.asarray(predicted)
@@ -18,24 +18,30 @@ def recall_at_k(ground_truth: np.ndarray, predicted: np.ndarray, k: int = 10) ->
         raise ValueError("Both arrays must be nonempty 2D with the same number of queries")
     if not 1 <= k <= truth.shape[1] or pred.shape[1] < k:
         raise ValueError("k must fit both sets of neighbors")
+    # Recall@k = (1 / Q) * sum_i(|G_i[:k] intersect P_i[:k]| / k).
     return float(np.mean([len(set(a[:k]) & set(b[:k])) / k for a, b in zip(truth, pred)]))
 
-
+# Benchmark single-query retrieval with warmup and repeated timings.
+# Input: Fitted index, query matrix, k, warmup count, and repetition count.
+# Output: Neighbour IDs, distances, and timing/diagnostic metrics.
 def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, repeats: int = 3):
     qarray = np.asarray(queries)
     if qarray.ndim != 2 or not len(qarray) or repeats < 1 or warmup < 0:
         raise ValueError("Need nonempty (Q,D) queries, nonnegative warmup and positive repeats")
+    # Warm up the index before recording timed queries.
     for q in qarray[:min(warmup, len(qarray))]:
         index.query(q, k=k)
     per_query_ms = []
     neighbors, distances = [], []
     candidate_counts, fallback_flags = [], []
     ivf_probes, ivf_candidates = [], []
+    # Measure each query independently and retain the first returned result.
     for q in qarray:
         durations = []
         for repetition in range(repeats):
             start = perf_counter()
             ids, ds = index.query(q, k=k)
+            # Latency (ms) = (end time - start time) * 1000.
             durations.append((perf_counter() - start) * 1000)
             if repetition == 0:
                 neighbors.append(ids[0])
@@ -53,24 +59,34 @@ def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, re
                     ivf_probes.append(probes[0])
                     if len(counts):
                         ivf_candidates.append(counts[0])
+        # Per-query latency t_i = median of its repeated measurements.
         per_query_ms.append(float(np.median(durations)))
     timings = np.asarray(per_query_ms, dtype=np.float64)
+    # Mean latency = sum(t_i) / Q, where Q is the number of queries.
     mean = float(timings.mean())
     result = {
         "mean_latency_ms": mean,
+        # Median latency = median(t_1, ..., t_Q).
         "median_latency_ms": float(np.median(timings)),
+        # P95 = 95th percentile of per-query latencies.
         "p95_latency_ms": float(np.percentile(timings, 95)),
+        # Sample SD = sqrt(sum((t_i - mean)^2) / (Q - 1)); 0 for Q = 1.
         "latency_std_ms": float(timings.std(ddof=1)) if len(timings) > 1 else 0.0,
-        "queries_per_second": float(1000.0 / mean) if mean > 0 else float("inf"),
-    }
+        # Estimated sequential QPS = 1000 / mean latency (ms).
+        "queries_per_second": float(1000.0 / mean) if mean > 0 else float("inf"),}
     if candidate_counts:
+        # Mean candidates = sum(c_i) / number of recorded candidate counts.
         result["mean_candidates"] = float(np.mean(candidate_counts))
+        # Candidate fraction = mean candidates / database size.
         result["candidate_fraction"] = float(np.mean(candidate_counts) / len(index.vectors))
     if fallback_flags:
+        # Fallback rate = number of fallback queries / number of recorded flags.
         result["fallback_rate"] = float(np.mean(fallback_flags))
     if ivf_probes:
+        # Mean probes = sum(probes_i) / number of recorded probe counts.
         result["mean_clusters_probed"] = float(np.mean(ivf_probes))
     if ivf_candidates:
+        # Mean IVF candidates = sum(c_i) / number of recorded IVF counts.
         result["mean_ivf_candidates"] = float(np.mean(ivf_candidates))
     # One graph-level diagnostic after timing, not once per query.
     reachability = getattr(index, "graph_reachability", None)
@@ -78,8 +94,11 @@ def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, re
         result["graph_reachability"] = float(reachability())
     return np.asarray(neighbors), np.asarray(distances), result
 
-
+# Identify the exact database and query arrays using a content hash.
+# Input: Base and query arrays.
+# Output: First 16 hexadecimal characters of the SHA-256 digest.
 def _fingerprint(base: np.ndarray, queries: np.ndarray) -> str:
+    # Hash array shape, data type, and raw bytes for both inputs.
     h = sha256()
     for array in (base, queries):
         array = np.ascontiguousarray(array)
@@ -88,13 +107,16 @@ def _fingerprint(base: np.ndarray, queries: np.ndarray) -> str:
         h.update(memoryview(array).cast("B"))
     return h.hexdigest()[:16]
 
-
-def ground_truth_file(output_dir: Path, name: str, n_base: int, n_queries: int,
-                      k: int, metric: str, fingerprint: str) -> Path:
+# Construct a unique cache path for exact search results.
+# Input: Output directory, dataset name, sizes, k, metric, and fingerprint.
+# Output: Path to the ground-truth NPZ file.
+def ground_truth_file(output_dir: Path, name: str, n_base: int, n_queries: int, k: int, metric: str, fingerprint: str) -> Path:
     safe = "".join(char if char.isalnum() or char in "-_" else "_" for char in name)
     return Path(output_dir) / f"{safe}_n{n_base}_q{n_queries}_k{k}_{metric}_{fingerprint}.npz"
 
-
+# Load valid cached exact neighbours or compute and save them.
+# Input: Base and query arrays, metric, k, dataset name, cache directory, chunk size.
+# Output: Neighbour IDs, distances, cache path, and cache-hit flag.
 def get_ground_truth(base: np.ndarray, queries: np.ndarray, *, metric: str, k: int,
                      dataset_name: str, output_dir: Path = Path("results/ground_truth"),
                      chunk_size: int = 8192) -> tuple[np.ndarray, np.ndarray, Path, bool]:
@@ -102,8 +124,8 @@ def get_ground_truth(base: np.ndarray, queries: np.ndarray, *, metric: str, k: i
         raise ValueError("k must fit the database")
     output_dir = Path(output_dir)
     fingerprint = _fingerprint(base, queries)
-    path = ground_truth_file(output_dir, dataset_name, len(base), len(queries), k,
-                             metric, fingerprint)
+    path = ground_truth_file(output_dir, dataset_name, len(base), len(queries), k, metric, fingerprint)
+    # Reuse cached results only if the version and output shapes match.
     if path.exists():
         with np.load(path) as saved:
             ids, ds = saved["neighbors"], saved["distances"]
@@ -112,13 +134,13 @@ def get_ground_truth(base: np.ndarray, queries: np.ndarray, *, metric: str, k: i
                 and ds.shape == ids.shape):
             return ids, ds, path, True
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Compute exact top-k results for the actual database subset.
     exact = BruteForceKNN(metric=metric, chunk_size=chunk_size).fit(base)
     neighbors = np.empty((len(queries), k), dtype=np.int64)
     distances = np.empty((len(queries), k), dtype=np.float32)
     for i, query in enumerate(queries):
         ids, ds = exact.query(query, k=k)
         neighbors[i], distances[i] = ids[0], ds[0]
-    np.savez_compressed(path, neighbors=neighbors, distances=distances,
-                        metric=np.asarray(metric), fingerprint=np.asarray(fingerprint),
-                        version=np.asarray(GROUND_TRUTH_VERSION))
+    # Save exact results and cache metadata for reproducible reuse.
+    np.savez_compressed(path, neighbors=neighbors, distances=distances, metric=np.asarray(metric), fingerprint=np.asarray(fingerprint), version=np.asarray(GROUND_TRUTH_VERSION))
     return neighbors, distances, path, False

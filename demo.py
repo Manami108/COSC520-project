@@ -1,21 +1,12 @@
-"""COSC 520: interactive demonstration of the project's five search algorithms.
-
-Run from the repository root: python demo.py
-The demo uses the existing algorithms and evaluation code, not a separate ANN
-implementation. The 2-D PCA projection is for display only.
-"""
 from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path
 from time import perf_counter
-
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.widgets import Button
 import numpy as np
-
 from algorithms.knn import BruteForceKNN
 from algorithms.lsh import LSHIndex
 from algorithms.ivf import IVFIndex
@@ -24,47 +15,58 @@ from algorithms.vamana import VamanaIndex
 from algorithms.common import prepare_vectors
 from datasets import infer_metric, load_hdf5
 from evaluate import benchmark_queries, recall_at_k
-
+# Fixed algorithm order and colours for consistent figures.
 ORDER = ("k-NN", "LSH", "IVF", "HNSW", "Vamana")
 COLORS = dict(zip(ORDER, ("#666666", "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728")))
-
-
+# Load real data or generate independent synthetic vectors.
+# Input: Parsed demo arguments (dataset, sizes, offset, seed, metric).
+# Output: Base vectors, query vectors, metric, and dataset name.
 def get_data(args):
+    # Use the requested query offset for real datasets.
     if args.dataset:
-        base, queries, _ = load_hdf5(args.dataset, n_base=args.n_base,
-                                      n_queries=args.query_offset + args.n_queries)
-        return (base, queries[args.query_offset:], infer_metric(args.dataset),
-                args.dataset.stem)
+        base, queries, _ = load_hdf5(args.dataset, n_base=args.n_base, n_queries=args.query_offset + args.n_queries)
+        return (base, queries[args.query_offset:], infer_metric(args.dataset), args.dataset.stem)
     rng = np.random.default_rng(args.seed)
     # Independent database and query vectors, with no copied database queries.
+    # Synthetic coordinates are sampled from N(0, 1).
     base = rng.normal(size=(args.n_base, 32)).astype(np.float32)
     queries = rng.normal(size=(args.n_queries, 32)).astype(np.float32)
     return base, queries, args.metric, "Synthetic (32 dimensions)"
 
-
+# Fit an index and measure its construction time.
+# Input: Unfitted model, database vectors, and display name.
+# Output: Elapsed build time in seconds; model is fitted in place.
 def build(model, base, name):
     print(f"Building {name} ...", flush=True)
     start = perf_counter()
     model.fit(base)
+    # Build time (s) = end time - start time.
     elapsed = perf_counter() - start
     return elapsed
-
-
+# Measure retrieval performance and validate the returned results.
+# Input: Fitted model, queries, exact IDs, k, repeats, build time, and parameter label.
+# Output: Dictionary of neighbour IDs, distances, recall, timing, and memory.
 def measure(model, queries, truth, k, repeats, build_s, params):
+    # Use the same timing protocol as the formal experiments.
     ids, ds, metrics = benchmark_queries(model, queries, k, warmup=5, repeats=repeats)
+    # Check result dimensions, unique valid IDs, and sorted finite distances.
     if ids.shape != (len(queries), k) or ds.shape != ids.shape:
         raise RuntimeError("Unexpected query output shape")
     if any(len(set(row)) != k for row in ids) or np.any(ids < 0) or np.any(ids >= len(model.vectors)):
         raise RuntimeError("Invalid or duplicate neighbour IDs")
     if not np.isfinite(ds).all() or np.any(np.diff(ds, axis=1) < -1e-6):
         raise RuntimeError("Invalid or unsorted distances")
+    # Recall@k = mean_i(|G_i[:k] intersect P_i[:k]| / k).
     return {"ids": ids, "distances": ds, "recall": recall_at_k(truth, ids, k),
             "latency": metrics["median_latency_ms"], "build": build_s,
+            # Estimated memory (MiB) = index bytes / 2^20.
             "memory": model.index_bytes / 2**20, "params": params, "metrics": metrics}
 
-
+# Compare all five methods at two predefined search effort levels.
+# Input: Base vectors, queries, metric, k, seed, and timing repeats.
+# Output: Exact neighbour IDs and measured results grouped by effort and algorithm.
 def run_demo(base, queries, metric, k, seed, repeats):
-    """Two predefined settings per ANN method; identical input and timing protocol."""
+    # Compute the exact reference and share its results between effort modes.
     exact = BruteForceKNN(metric=metric)
     exact_build = build(exact, base, "exact k-NN")
     truth, _ = exact.query(queries, k=k)
@@ -79,25 +81,24 @@ def run_demo(base, queries, metric, k, seed, repeats):
                                         f"n_tables={tables}")
     # Query-only settings reuse exactly the same index for both effort levels.
     n_clusters = min(32, len(base))
-    specs = [
-        ("IVF", IVFIndex(metric=metric, n_clusters=n_clusters, nprobe=1, seed=seed),
+    specs = [("IVF", IVFIndex(metric=metric, n_clusters=n_clusters, nprobe=1, seed=seed),
          "nprobe", 1, min(16, n_clusters)),
         ("HNSW", HNSWIndex(metric=metric, M=8, ef_construction=40,
                            ef_search=max(10, k), seed=seed),
          "ef_search", max(10, k), max(120, k)),
         ("Vamana", VamanaIndex(metric=metric, R=16, L=80, alpha=1.2,
                                search_L=max(20, k), seed=seed),
-         "search_L", max(20, k), max(120, k)),
-    ]
+         "search_L", max(20, k), max(120, k)),]
     for name, model, param, low, high in specs:
         seconds = build(model, base, name)
         for mode, value in (("Low", low), ("High", high)):
             setattr(model, param, value)
-            results[mode][name] = measure(model, queries, truth, k, repeats, seconds,
-                                          f"{param}={value}")
+            results[mode][name] = measure(model, queries, truth, k, repeats, seconds, f"{param}={value}")
     return truth, results
 
-
+# Print a comparison table for each search effort level.
+# Input: Measured results and k.
+# Output: Formatted console tables; no return value.
 def print_results(results, k):
     for mode, rows in results.items():
         print(f"\n{mode.upper()} SEARCH EFFORT (same query set)")
@@ -111,37 +112,44 @@ def print_results(results, k):
     print("\nDemo settings are illustrative, not tuned benchmark configurations.")
     print("Build times for IVF/HNSW/Vamana are shared between settings; LSH is rebuilt.")
 
-
+# Project vectors onto the first two principal components for display only.
+# Input: Base vectors, queries, and distance metric.
+# Output: Two arrays of 2D coordinates for base and query vectors.
 def project_2d(base, queries, metric):
     # Normalize for cosine, matching the algorithms' representation.
     # Fit the PCA basis on database vectors only; retrieval never uses this basis.
     x = prepare_vectors(base, metric)
     q = prepare_vectors(queries, metric)
+    # Database mean: mu = (1 / n) * sum_i(x_i).
     center = x.mean(axis=0)
+    # Centered SVD: X - mu = U * S * V^T.
     _, _, vt = np.linalg.svd(x - center, full_matrices=False)
+    # PCA basis W = first two right singular vectors.
     basis = vt[:2].T
+    # Projection: X_2D = (X - mu) * W; Q_2D = (Q - mu) * W.
     xp, qp = (x - center) @ basis, (q - center) @ basis
+    # Pad with zeros if the input has only one principal component.
     if xp.shape[1] == 1:
         xp = np.column_stack((xp, np.zeros(len(xp))))
         qp = np.column_stack((qp, np.zeros(len(qp))))
     return xp, qp
 
-
+# Interactive view of precomputed retrieval results (no index rebuilding).
 class DemoView:
-    """Switch between real measured retrieval outputs without rebuilding indexes."""
-
+    # Initialize the interactive retrieval visualization.
+    # Input: Base, queries, metric, dataset name, k, exact IDs, and measured results.
+    # Output: Initialized figure, axes, widgets, and view state.
     def __init__(self, base, queries, metric, dataset, k, truth, results):
         self.x, self.q = project_2d(base, queries, metric)
         self.truth, self.results = truth, results
         self.k, self.mode, self.query = k, "Low", 0
         self.dataset, self.metric = dataset, metric
         self.dimension = base.shape[1]
+        # Create five algorithm panels and one summary panel.
         self.fig, self.axes = plt.subplots(2, 3, figsize=(13.8, 8.3))
-        self.fig.subplots_adjust(left=.055, right=.975, bottom=.16, top=.84,
-                                 wspace=.22, hspace=.32)
+        self.fig.subplots_adjust(left=.055, right=.975, bottom=.16, top=.84, wspace=.22, hspace=.32)
         self.fig.patch.set_facecolor("white")
-        self.fig.suptitle("Exact vs approximate nearest-neighbour search", fontsize=19,
-                          fontweight="bold", y=.975)
+        self.fig.suptitle("Exact vs approximate nearest-neighbour search", fontsize=19, fontweight="bold", y=.975)
         self.subtitle = self.fig.text(.5, .918, "", ha="center", fontsize=11)
         handles = [
             Line2D([], [], marker="o", color="none", markerfacecolor="#b8bec6",
@@ -153,8 +161,7 @@ class DemoView:
             Line2D([], [], marker="o", color="none", markerfacecolor="#ff9b32",
                    markeredgecolor="white", label="Other retrieved vector", markersize=8),
             Line2D([], [], marker="*", color="none", markerfacecolor="#222222",
-                   markeredgecolor="white", label="Query", markersize=12),
-        ]
+                   markeredgecolor="white", label="Query", markersize=12),]
         self.fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, .084),
                         ncol=5, frameon=False, fontsize=9)
         self.fig.text(.5, .068, "PCA is for display only; distances and recall use the original vector space.",
@@ -172,7 +179,9 @@ class DemoView:
         points = np.vstack((self.x, self.q))
         self.limits = [(float(points[:, i].min()), float(points[:, i].max())) for i in (0, 1)]
         self.draw()
-
+    # Handle keyboard shortcuts for query navigation and effort selection.
+    # Input: Matplotlib keyboard event.
+    # Output: Updated view when a supported key is pressed.
     def on_key(self, event):
         if event.key == "right":
             self.move(1)
@@ -180,20 +189,21 @@ class DemoView:
             self.move(-1)
         elif event.key in ("l", "h"):
             self.set_mode("Low" if event.key == "l" else "High")
-
+    # Move to another query with wraparound.
     def move(self, delta):
+        # Wrapped query index = (current index + delta) mod Q.
         self.query = (self.query + delta) % len(self.q)
         self.draw()
-
+    # Switch between low and high search effort.
     def set_mode(self, mode):
         self.mode = mode
         self.draw()
-
+    # Plot database points for a selected set of neighbour IDs.
     def scatter_ids(self, ax, ids, **kwargs):
         if ids:
             pts = self.x[sorted(ids)]
             ax.scatter(pts[:, 0], pts[:, 1], **kwargs)
-
+    # Redraw retrieval panels and the aggregate metric table.
     def draw(self):
         qi, mode = self.query, self.mode
         exact = set(map(int, self.truth[qi]))
@@ -203,6 +213,7 @@ class DemoView:
             ax.clear()
             r = self.results[mode][name]
             returned = set(map(int, r["ids"][qi]))
+            # Correct retrievals = G intersect P; missed = G - P; other = P - G.
             hits = exact & returned
             ax.scatter(self.x[:, 0], self.x[:, 1], s=7, alpha=.32, c="#aeb6c0",
                        linewidths=0, rasterized=True)
@@ -210,9 +221,11 @@ class DemoView:
             self.scatter_ids(ax, hits, s=58, c="#2a9d65", edgecolors="white", linewidths=.5, zorder=4)
             self.scatter_ids(ax, exact - returned, s=61, c="#d62728", marker="x", linewidths=1.5, zorder=5)
             ax.scatter(*self.q[qi], s=170, c="#222222", marker="*", edgecolors="white", linewidths=.6, zorder=6)
+            # Per-query Recall@k = |G intersect P| / k (displayed as hits/k).
             ax.set_title(f"{name} | {len(hits)}/{self.k} correct\n{r['params']}",
                          color=COLORS[name], fontsize=12, fontweight="bold")
             for j, (lo, hi) in enumerate(self.limits):
+                # Axis padding = max(0.04 * (hi - lo), 0.01).
                 pad = max((hi-lo)*.04, .01)
                 (ax.set_xlim if j == 0 else ax.set_ylim)(lo-pad, hi+pad)
             ax.set_xticks([]); ax.set_yticks([])
@@ -241,7 +254,9 @@ class DemoView:
                 ha="center", va="center", transform=ax.transAxes, fontsize=9, color="#555555")
         self.fig.canvas.draw_idle()
 
-
+# Run the demonstration and save figures and measured metrics.
+# Input: CLI arguments for dataset, sizes, search, timing, and display.
+# Output: JSON metrics, PNG figures, and optionally an interactive window.
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, help="ANN-Benchmarks HDF5; omit for synthetic data")
@@ -283,7 +298,6 @@ def main(argv=None):
         else:
             print("Use buttons or arrow keys to change query; L/H to change effort.", flush=True)
             plt.show()
-
 
 if __name__ == "__main__":
     main()
