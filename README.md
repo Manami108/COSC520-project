@@ -121,6 +121,33 @@ The `report_figures/` directory contains `report_recall_qps.png`, `report_scalab
 
 **Metrics:** Recall@10, mean/median/P95 query latency, estimated sequential QPS (1000 / mean latency in ms), build time, estimated index memory (MiB), and speedup versus exact k-NN. Data and generated results are excluded from Git.
 
+### Precomputed Experimental Results
+
+For readers who wish to explore our findings without rerunning
+the computationally expensive experiments, we provide selected
+final results in the [`final_results/`](final_results/) directory.
+
+The experimental pipeline generates numerous intermediate results,
+configuration-level measurements, and visualizations. Therefore,
+this directory contains only the principal figures and aggregated
+performance summaries used for our final analysis.
+
+#### Main Figures
+
+| Figure | Description |
+|---|---|
+| [Recall–QPS Comparison](final_results/plots/report_recall_qps.png) | Accuracy and search throughput across sampled configurations |
+| [Scalability Analysis](final_results/plots/report_scalability.png) | Query latency, recall, index construction time, and estimated memory across database sizes |
+| [Hyperparameter Sensitivity](final_results/plots/report_sensitivity.png) | Effects of algorithm-specific parameters on recall and query latency |
+
+#### Numerical Results
+
+| Recall Target | SIFT-128 | GloVe-100 |
+|---|---|---|
+| 80% | [CSV](final_results/summaries/sift_r800_summary.csv) | [CSV](final_results/summaries/glove_r800_summary.csv) |
+| 90% | [CSV](final_results/summaries/sift_r900_summary.csv) | [CSV](final_results/summaries/glove_r900_summary.csv) |
+| 95% | [CSV](final_results/summaries/sift_r950_summary.csv) | [CSV](final_results/summaries/glove_r950_summary.csv) |
+
 ## 7. Repository Structure
 
 ```text
@@ -149,6 +176,18 @@ COSC520-project/
 ├── docs/
 │   ├── MILESTONE1.md
 │   └── MILESTONE2.md
+├── final_results/        # Selected final experimental results
+│   ├── plots/
+│   │   ├── report_recall_qps.png
+│   │   ├── report_scalability.png
+│   │   └── report_sensitivity.png
+│   └── summaries/
+│       ├── sift_r800_summary.csv
+│       ├── sift_r900_summary.csv
+│       ├── sift_r950_summary.csv
+│       ├── glove_r800_summary.csv
+│       ├── glove_r900_summary.csv
+│       └── glove_r950_summary.csv
 ├── data/                  # Downloaded datasets (generated)
 ├── results/               # Experimental and demo outputs (generated)
 ├── datasets.py
