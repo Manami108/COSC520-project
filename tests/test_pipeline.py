@@ -10,20 +10,19 @@ from datasets import load_hdf5, infer_metric
 from evaluate import recall_at_k, get_ground_truth
 
 class TestPipeline(unittest.TestCase):
+    # Check ground-truth caching.
     def test_subset_ground_truth_cached(self):
         rng = np.random.default_rng(91)
         base = rng.normal(size=(100, 7)).astype(np.float32)
         queries = rng.normal(size=(6, 7)).astype(np.float32)
         with tempfile.TemporaryDirectory() as temp:
-            a, _, path, cached = get_ground_truth(base, queries, metric="euclidean", k=6,
-                                                   dataset_name="sample", output_dir=Path(temp))
+            a, _, path, cached = get_ground_truth(base, queries, metric="euclidean", k=6, dataset_name="sample", output_dir=Path(temp))
             self.assertFalse(cached)
-            b, _, path2, cached2 = get_ground_truth(base, queries, metric="euclidean", k=6,
-                                                    dataset_name="sample", output_dir=Path(temp))
+            b, _, path2, cached2 = get_ground_truth(base, queries, metric="euclidean", k=6, dataset_name="sample", output_dir=Path(temp))
             self.assertTrue(cached2)
             self.assertEqual(path, path2)
             self.assertEqual(recall_at_k(a, b, 6), 1.0)
-
+    # Check HDF5 subset loading and ground-truth validity.
     def test_hdf5_subset_has_no_invalid_official_truth(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "glove-100-angular.hdf5"
@@ -38,7 +37,7 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(q.shape, (3, 4))
             self.assertIsNone(truth)
             self.assertEqual(load_hdf5(path, n_base=20, n_queries=3)[2].shape, (3, 10))
-
+    # Check CLI execution for four algorithms.
     def test_cli_smoke_all_algorithms(self):
         with tempfile.TemporaryDirectory() as temp:
             for alg in ("knn", "lsh", "ivf", "hnsw"):
