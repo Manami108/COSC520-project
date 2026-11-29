@@ -224,7 +224,7 @@ Project documentation: [Milestone 1](docs/MILESTONE1.md) · [Milestone 2](docs/M
 ### Implementation and Code Development
 The five nearest-neighbor search algorithms were implemented in Python using NumPy, based on their original research papers, without relying on pre-built ANN search libraries.
 
-Generative AI (ChatGPT) assisted with debugging and documentation. The authors reviewed the implementations and designed and conducted the comparative experiments.
+Generative AI (ChatGPT) assisted with debugging and documentation. We reviewed the implementations and designed and conducted the comparative experiments.
 
 The source code is distributed under the MIT License. External datasets remain subject to their respective licenses.
 
