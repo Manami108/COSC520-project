@@ -1,11 +1,10 @@
+# Generate benchmark visualizations and combined report figures from saved results.
 from __future__ import annotations
-
 import argparse
 import csv
 import json
 from collections import defaultdict
 from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
@@ -13,18 +12,18 @@ from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 NUMERIC = {"n_base", "recall_at_k", "mean_latency_ms", "median_latency_ms",
            "p95_latency_ms", "index_memory_mb_estimate", "build_seconds",
            "queries_per_second", "target_recall", "seed", "k", "parameter_value"}
-
 # Consistent colours, markers and line styles inspired by ANN benchmark papers.
 STYLES = {
     "lsh":    {"color": "#1f77b4", "marker": "o", "linestyle": "-"},
     "ivf":    {"color": "#ff7f0e", "marker": "v", "linestyle": "--"},
     "hnsw":   {"color": "#2ca02c", "marker": "^", "linestyle": "-."},
     "vamana": {"color": "#d62728", "marker": "<", "linestyle": ":"},
-    "knn":    {"color": "#666666", "marker": "s", "linestyle": "--"},
-}
+    "knn":    {"color": "#666666", "marker": "s", "linestyle": "--"},}
 LABELS = {"knn": "Exact k-NN", "lsh": "LSH", "ivf": "IVF", "hnsw": "HNSW", "vamana": "Vamana"}
 
-
+# Read benchmark CSV results and convert numeric, JSON, and Boolean fields.
+# Input: CSV path.
+# Output: List of typed result dictionaries.
 def read_rows(path):
     with Path(path).open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -39,30 +38,42 @@ def read_rows(path):
                 row[name] = row[name].lower() == "true"
     return rows
 
-
+# Find the non-dominated configurations for recall and a second metric.
+# Input: Result rows, metric field, and whether higher metric values are better.
+# Output: Pareto-frontier rows ordered by increasing recall.
 def frontier(rows, field="median_latency_ms", *, higher_is_better=False):
-    """Non-dominated sampled configurations, ordered by increasing recall."""
+    # Non-dominated sampled configurations, ordered by increasing recall.
     sign = -1 if higher_is_better else 1
+    # Dominance: recall_s >= recall_r and sign * metric_s <= sign * metric_r,
+    # with at least one strict inequality (sign = -1 for maximization, 1 for minimization).
     return sorted((r for r in rows if not any(
         s["recall_at_k"] >= r["recall_at_k"] and sign * s[field] <= sign * r[field]
         and (s["recall_at_k"] > r["recall_at_k"] or sign * s[field] < sign * r[field])
         for s in rows)), key=lambda r: r["recall_at_k"])
 
-
+# Aggregate a metric by algorithm and database size.
+# Input: Result rows and metric field.
+# Output: Mapping of (algorithm, size) to (mean, sample SD, run count).
 def grouped_by_algorithm_size(rows, field):
     groups = defaultdict(list)
     for row in rows:
         groups[(row["algorithm"], int(row["n_base"]))].append(float(row[field]))
+    # Mean = sum(x_i) / m; sample SD = sqrt(sum((x_i - mean)^2) / (m - 1)).
+    # Use SD = 0 when only one run is available.
     return {key: (float(np.mean(values)),
                   float(np.std(values, ddof=1)) if len(values) > 1 else 0., len(values))
             for key, values in groups.items()}
 
-
+# Return available algorithms in the predefined plotting order.
+# Input: Result rows.
+# Output: Ordered list of algorithm names.
 def ordered_algorithms(rows):
     present = {r["algorithm"] for r in rows}
     return [a for a in STYLES if a in present]
 
-
+# Apply consistent grid, tick, and border styling.
+# Input: Matplotlib axes.
+# Output: Formatted axes (modified in place).
 def format_axes(ax):
     ax.set_axisbelow(True)
     ax.grid(True, which="major", color="#b0b0b0", alpha=.60, linewidth=.7)
@@ -75,19 +86,25 @@ def format_axes(ax):
         spine.set_color("#555555")
         spine.set_linewidth(.8)
 
-
+# Use logarithmic scaling only for finite positive measurements.
+# Input: Axes, numeric values, and axis name.
+# Output: Updated axes when log scaling is valid.
 def positive_scale(ax, values, *, axis="y"):
     # Zero measurements cannot be displayed on a logarithmic axis.
     if values and all(np.isfinite(v) and v > 0 for v in values):
         (ax.set_yscale if axis == "y" else ax.set_xscale)("log")
 
-
+# Save a figure and record its output path.
+# Input: Figure, destination path, and list of written paths.
+# Output: PNG file; updated path list (in place).
 def save_figure(fig, path, written):
     fig.savefig(path, dpi=300, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     written.append(path)
 
-
+# Plot validation configurations and their within-algorithm Pareto frontiers.
+# Input: Tuning rows, metric and label, k, dataset, targets, axes, and display options.
+# Output: Updated axes with scatter points, frontier lines, and recall targets.
 def plot_tuning(tuning, field, ylabel, k, dataset, targets, ax, *, zoom=False,
                 higher_is_better=False):
     for algorithm in ordered_algorithms(tuning):
@@ -115,7 +132,9 @@ def plot_tuning(tuning, field, ylabel, k, dataset, targets, ax, *, zoom=False,
     if ax.get_legend_handles_labels()[0]:
         ax.legend(loc="best", framealpha=.9)
 
-
+# Plot a held-out metric against database size.
+# Input: Axes, scaling results, metric field and label, recall target.
+# Output: Updated axes with mean values and sample-SD error bars.
 def plot_scaling(ax, scaling, field, ylabel, target):
     by_size = grouped_by_algorithm_size(scaling, field)
     for algorithm in ordered_algorithms(scaling):
@@ -123,6 +142,7 @@ def plot_scaling(ax, scaling, field, ylabel, target):
         x = [key[1] for key in keys]
         y = [by_size[key][0] for key in keys]
         errors = [by_size[key][1] for key in keys]
+        # Error bars span mean +/- one sample standard deviation.
         ax.errorbar(x, y, yerr=errors, **STYLES[algorithm], linewidth=1.5,
                     markersize=5, capsize=2.5 if any(errors) else 0,
                     label=LABELS[algorithm])
@@ -140,7 +160,9 @@ def plot_scaling(ax, scaling, field, ylabel, target):
         positive_scale(ax, [float(r[field]) for r in scaling])
     format_axes(ax)
 
-
+# Generate all available figures for a single dataset.
+# Input: Folder containing tuning/scaling CSVs, metadata, and optional sensitivity CSV.
+# Output: List of saved PNG paths (empty if required results are missing).
 def plot_dataset(folder):
     folder = Path(folder)
     tuning_path, scaling_path = folder / "tuning.csv", folder / "scaling.csv"
@@ -166,6 +188,7 @@ def plot_dataset(folder):
         plot_tuning(tuning, "median_latency_ms", "Median query latency (ms)", k,
                     dataset, targets, ax, zoom=zoom)
         save_figure(fig, output / ("tuning_zoom.png" if zoom else "tuning_recall_latency.png"), written)
+    # Plot precomputed sequential QPS = 1000 / mean latency (ms).
     if tuning and all(r.get("queries_per_second") not in (None, "") for r in tuning):
         fig, ax = plt.subplots(figsize=(7.2, 4.8), layout="constrained")
         plot_tuning(tuning, "queries_per_second", "Estimated sequential QPS (1/s)",
@@ -177,8 +200,7 @@ def plot_dataset(folder):
         ("p95_latency_ms", "P95 query latency (ms)", "scaling_p95.png"),
         ("recall_at_k", f"Test Recall@{k}", "scaling_recall.png"),
         ("build_seconds", "Index build time (s)", "scaling_build.png"),
-        ("index_memory_mb_estimate", "Estimated index memory (MiB)", "scaling_memory.png"),
-    ]
+        ("index_memory_mb_estimate", "Estimated index memory (MiB)", "scaling_memory.png"),]
     # Retain the original individual figures for compatibility.
     for field, ylabel, filename in metrics:
         fig, ax = plt.subplots(figsize=(7.2, 4.8), layout="constrained")
@@ -186,7 +208,6 @@ def plot_dataset(folder):
         ax.set_title(f"{dataset}: fixed parameters, target {target:.0%}")
         ax.legend(loc="best", framealpha=.9)
         save_figure(fig, output / filename, written)
-
     # A compact paper-ready view of the four principal scalability metrics.
     fig, axes = plt.subplots(2, 2, figsize=(10.5, 7.3), layout="constrained")
     for i, (ax, (field, ylabel, _)) in enumerate(zip(axes.flat, [metrics[j] for j in (0, 2, 3, 4)])):
@@ -197,14 +218,17 @@ def plot_dataset(folder):
     axes[0, 1].legend([axes[0, 1].lines[-1]], [f"Target ({target:.0%})"], loc="lower left", fontsize=8)
     fig.suptitle(f"{dataset}: held-out scalability (target {target:.0%})")
     save_figure(fig, output / "scaling_combined.png", written)
-
+    # Summarize held-out results at the largest tested database size.
     max_n = max(int(r["n_base"]) for r in scaling)
     largest = [r for r in scaling if int(r["n_base"]) == max_n]
     summary = defaultdict(list)
     for row in largest:
         summary[row["algorithm"]].append(row)
-
+    # Calculate the mean and sample standard deviation.
+    # Input: Metric values across index builds.
+    # Output: (Mean, sample SD), with SD = 0 for a single build.
     def mean_sd(values):
+        # Mean = sum(x_i) / m; sample SD = sqrt(sum((x_i - mean)^2) / (m - 1)).
         return float(np.mean(values)), float(np.std(values, ddof=1)) if len(values) > 1 else 0.
 
     selected = []
@@ -260,7 +284,8 @@ def plot_dataset(folder):
     fig.suptitle(f"{dataset}: selected configurations, held-out test (n={max_n:,})\n"
                  "Error bars: ±1 SD across builds; hollow markers: target missed")
     save_figure(fig, output / "test_algorithm_comparison.png", written)
-
+    
+    # Generate sensitivity plots when the saved sensitivity results are available.
     sensitivity_path = folder / "sensitivity.csv"
     if sensitivity_path.exists():
         sensitivity = read_rows(sensitivity_path)
@@ -285,17 +310,18 @@ def plot_dataset(folder):
     print(f"Saved {len(written)} figures in {output}")
     return written
 
-
 # Combined figures for the report (read the existing benchmark CSV files).
 REPORT_DATASETS = {
     "sift-128-euclidean": "SIFT-128",
-    "glove-100-angular": "GloVe-100",
-}
-REPORT_TARGETS = (0.80, 0.90, 0.95)
+    "glove-100-angular": "GloVe-100",}
+REPORT_TARGETS= (0.80, 0.90, 0.95)
 
-
+# Load report results for the specified recall threshold.
+# Input: Recall-target root directory, CSV filename, and target recall.
+# Output: Dataset mapping to (display title, result rows, metadata).
 def report_data(root, filename, target=.90):
-    """Read available results from one recall-target directory."""
+    # Read available results from one recall-target directory.
+    # Directory label number = round(target * 1000), padded to three digits.
     label = f"r{round(target * 1000):03d}"
     datasets = {}
     for name, title in REPORT_DATASETS.items():
@@ -316,7 +342,9 @@ def report_data(root, filename, target=.90):
         datasets[name] = (title, rows, metadata)
     return datasets
 
-
+# Check that combined datasets use the same neighbour count.
+# Input: Dataset result mapping.
+# Output: Shared k value.
 def report_k(datasets):
     values = {int(meta.get("k", rows[0].get("k", 10)))
               for _, rows, meta in datasets.values()}
@@ -324,7 +352,9 @@ def report_k(datasets):
         raise ValueError("Combined figures require the same k for both datasets")
     return values.pop()
 
-
+# Build a common algorithm legend for combined figures.
+# Input: Dataset result mapping and flag for including exact k-NN.
+# Output: Matplotlib legend handles.
 def report_legend(datasets, *, exact=True):
     from matplotlib.lines import Line2D
     present = {r["algorithm"] for _, rows, _ in datasets.values() for r in rows}
@@ -332,7 +362,9 @@ def report_legend(datasets, *, exact=True):
                    label=LABELS[a]) for a in STYLES
             if a in present and (exact or a != "knn")]
 
-
+# Generate the combined validation recall-versus-QPS figure.
+# Input: Results root, output directory, and list of written paths.
+# Output: report_recall_qps.png when both datasets have valid results.
 def report_qps(root, output, written):
     datasets = report_data(root, "tuning.csv")
     if len(datasets) != len(REPORT_DATASETS):
@@ -364,7 +396,9 @@ def report_qps(root, output, written):
     fig.subplots_adjust(left=.09, right=.99, bottom=.20, top=.80, wspace=.08)
     save_figure(fig, output / "report_recall_qps.png", written)
 
-
+# Generate combined scalability plots at the 90% validation recall target.
+# Input: Results root, output directory, and list of written paths.
+# Output: report_scalability.png when both datasets are available.
 def report_scalability(root, output, written):
     target = .90
     datasets = report_data(root, "scaling.csv", target)
@@ -375,8 +409,7 @@ def report_scalability(root, output, written):
         ("median_latency_ms", "Median query latency (ms)"),
         ("recall_at_k", f"Test Recall@{k}"),
         ("build_seconds", "Index build time (s)"),
-        ("index_memory_mb_estimate", "Estimated memory (MiB)"),
-    ]
+        ("index_memory_mb_estimate", "Estimated memory (MiB)"),]
     fig, axes = plt.subplots(4, 2, figsize=(10.6, 12), sharey="row")
     for j, (title, rows, _) in enumerate(datasets.values()):
         for i, (field, ylabel) in enumerate(metrics):
@@ -405,7 +438,9 @@ def report_scalability(root, output, written):
     fig.subplots_adjust(left=.10, right=.99, bottom=.10, top=.88, wspace=.08, hspace=.22)
     save_figure(fig, output / "report_scalability.png", written)
 
-
+# Compare validation sensitivity across algorithms and datasets.
+# Input: Results root, output directory, and list of written paths.
+# Output: report_sensitivity.png when both datasets are available.
 def report_sensitivity(root, output, written):
     datasets = report_data(root, "sensitivity.csv")
     if len(datasets) != len(REPORT_DATASETS):
@@ -467,7 +502,9 @@ def report_sensitivity(root, output, written):
     fig.subplots_adjust(left=.07, right=.99, bottom=.17, top=.81, wspace=.10, hspace=.15)
     save_figure(fig, output / "report_sensitivity.png", written)
 
-
+# Generate the combined report figures from existing benchmark results.
+# Input: Recall-target results root directory.
+# Output: List of saved PNG paths.
 def plot_report(root):
     root = Path(root)
     output = root / "report_figures"
@@ -478,7 +515,9 @@ def plot_report(root):
     print(f"Saved {len(written)} combined report figures in {output}")
     return written
 
-
+# Choose between combined report plots and individual dataset plots.
+# Input: CLI arguments containing the results directory and report-only flag.
+# Output: Saved PNG figures.
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path("results/optimized"))
@@ -488,6 +527,7 @@ def main(argv=None):
     if not args.input_dir.is_dir():
         parser.error(f"Missing input directory: {args.input_dir}")
     with plt.style.context("default"):
+        # Recall target directory label = r + round(target * 1000), padded to three digits.
         if args.report_only or any((args.input_dir / f"r{round(t*1000):03d}").is_dir()
                                    for t in REPORT_TARGETS):
             plot_report(args.input_dir)
@@ -495,7 +535,6 @@ def main(argv=None):
             for folder in sorted(args.input_dir.iterdir()):
                 if folder.is_dir():
                     plot_dataset(folder)
-
 
 if __name__ == "__main__":
     main()

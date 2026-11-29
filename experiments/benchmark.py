@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import argparse
 import csv
 import inspect
@@ -10,16 +9,13 @@ import platform
 import sys
 from pathlib import Path
 from time import perf_counter
-
 import numpy as np
-
 from algorithms.hnsw import HNSWIndex
 from algorithms.ivf import IVFIndex
 from algorithms.knn import BruteForceKNN
 from algorithms.lsh import LSHIndex
 from datasets import infer_metric, load_hdf5
 from evaluate import benchmark_queries, get_ground_truth, recall_at_k
-
 try:
     from algorithms.vamana import VamanaIndex
 except ImportError:
@@ -30,40 +26,21 @@ if VamanaIndex is not None:
     INDEXES["vamana"] = VamanaIndex
 
 # Original random/grid search retained for reproducing Experiment A.
-SPACES = {
-    "lsh": {"n_tables": [4, 8, 16, 24], "n_hashes": [2, 4, 6],
-            "bucket_width": [0.25, 0.5, 1.0, 2.0, 4.0]},
-    "ivf": {"n_clusters": [16, 32, 64, 128], "nprobe": [1, 2, 4, 8, 16, 32]},
-    "hnsw": {"M": [4, 8, 12], "ef_construction": [40, 80],
-             "ef_search": [10, 20, 40, 80]},
-    "vamana": {"R": [8, 16, 24], "L": [20, 40, 80],
-               "alpha": [1.0, 1.2], "search_L": [20, 40, 80]},
-}
+SPACES = {"lsh": {"n_tables": [4, 8, 16, 24], "n_hashes": [2, 4, 6],
+            "bucket_width": [0.25, 0.5, 1.0, 2.0, 4.0]}, "ivf": {"n_clusters": [16, 32, 64, 128], "nprobe": [1, 2, 4, 8, 16, 32]}, "hnsw": {"M": [4, 8, 12], "ef_construction": [40, 80],
+             "ef_search": [10, 20, 40, 80]}, "vamana": {"R": [8, 16, 24], "L": [20, 40, 80],"alpha": [1.0, 1.2], "search_L": [20, 40, 80]},}
 
 # Experiment B: four index profiles per method, six effort levels per profile.
 # These are predefined representative profiles, not exhaustive optimal settings.
-INDEX_PROFILES = {
-    "lsh": [{"n_hashes": 2, "bucket_width": .5},
-            {"n_hashes": 4, "bucket_width": 1.0},
-            {"n_hashes": 4, "bucket_width": 4.0},
-            {"n_hashes": 6, "bucket_width": 2.0}],
-    "ivf": [{"n_clusters": n} for n in [32, 64, 96, 128]],
-    "hnsw": [{"M": m, "ef_construction": ef}
-             for m, ef in itertools.product([8, 16], [40, 120])],
-    "vamana": [{"R": 8, "L": 40, "alpha": 1.0},
-               {"R": 16, "L": 80, "alpha": 1.2},
-               {"R": 24, "L": 80, "alpha": 1.0},
-               {"R": 32, "L": 120, "alpha": 1.2}],
-}
-EFFORTS = {
-    "lsh": ("n_tables", [2, 4, 8, 12, 16, 24]),
-    "ivf": ("nprobe", [1, 2, 4, 8, 16, 32]),
-    "hnsw": ("ef_search", [10, 20, 40, 80, 120, 200]),
-    "vamana": ("search_L", [20, 40, 80, 120, 160, 200]),
-}
+INDEX_PROFILES = {"lsh": [{"n_hashes": 2, "bucket_width": .5}, {"n_hashes": 4, "bucket_width": 1.0}, {"n_hashes": 4, "bucket_width": 4.0}, {"n_hashes": 6, "bucket_width": 2.0}], "ivf": [{"n_clusters": n} for n in [32, 64, 96, 128]], "hnsw": [{"M": m, "ef_construction": ef}
+             for m, ef in itertools.product([8, 16], [40, 120])], "vamana": [{"R": 8, "L": 40, "alpha": 1.0}, {"R": 16, "L": 80, "alpha": 1.2}, {"R": 24, "L": 80, "alpha": 1.0},{"R": 32, "L": 120, "alpha": 1.2}],}
+EFFORTS = {"lsh": ("n_tables", [2, 4, 8, 12, 16, 24]), "ivf": ("nprobe", [1, 2, 4, 8, 16, 32]), "hnsw": ("ef_search", [10, 20, 40, 80, 120, 200]), "vamana": ("search_L", [20, 40, 80, 120, 160, 200]),}
+# Number of structured configurations: 4 index profiles * 6 effort levels = 24.
 STRUCTURED_TRIALS = 24
 
-
+# Generate valid hyperparameter configurations.
+# Input: Algorithm, search method, trial count, seed, and metric.
+# Output: List of parameter dictionaries.
 def configs_for(algorithm: str, method: str, trials: int, seed: int, metric: str):
     del metric  # Same search spaces for both metrics.
     if algorithm == "knn":
@@ -72,10 +49,12 @@ def configs_for(algorithm: str, method: str, trials: int, seed: int, metric: str
         if trials != STRUCTURED_TRIALS:
             raise ValueError("Structured search requires exactly 24 trials")
         param, levels = EFFORTS[algorithm]
+        # Combine each index profile with each search-effort level.
         return [{**profile, param: value}
                 for profile in INDEX_PROFILES[algorithm] for value in levels]
     space = SPACES[algorithm]
     keys = tuple(space)
+    # Grid size before filtering = product of the number of values for each parameter.
     configs = [dict(zip(keys, values)) for values in itertools.product(*(space[k] for k in keys))]
     if algorithm == "ivf":
         configs = [c for c in configs if c["nprobe"] <= c["n_clusters"]]
@@ -89,7 +68,9 @@ def configs_for(algorithm: str, method: str, trials: int, seed: int, metric: str
         configs = [configs[int(i)] for i in selected]
     return configs
 
-
+# Instantiate an index with compatible parameters.
+# Input: Algorithm, metric, parameter dictionary, seed, and neighbour count k.
+# Output: Unbuilt index instance.
 def make_model(algorithm: str, metric: str, params: dict, seed: int, k: int):
     if algorithm not in INDEXES:
         raise ValueError(f"Unknown algorithm: {algorithm}")
@@ -111,38 +92,52 @@ def make_model(algorithm: str, metric: str, params: dict, seed: int, k: int):
     unknown = set(kwargs) - set(accepted)
     if unknown:
         raise ValueError(f"Unsupported parameters for {algorithm}: {sorted(unknown)}")
+    # Ensure graph search width is at least k: effective_width = max(k, configured_width).
     if algorithm == "hnsw":
         kwargs["ef_search"] = max(k, kwargs.get("ef_search", k))
     if algorithm == "vamana" and "search_L" in kwargs:
         kwargs["search_L"] = max(k, kwargs["search_L"])
     return cls(**kwargs)
 
-
+# Measure query performance against exact neighbours.
+# Input: Built index, query vectors, ground-truth IDs, k, and timing repetitions.
+# Output: Dictionary of timing, retrieval accuracy, and available diagnostics.
 def measure(model, queries, truth, k: int, repeats: int):
+    # Timing is delegated to benchmark_queries: t_i = median_r(1000 * elapsed_seconds[i, r]).
+    # Mean latency = sum(t_i) / Q; median latency = median(t_i); P95 = percentile_95(t_i).
+    # Sequential QPS = 1000 / mean latency in milliseconds (infinity if zero).
     found, _, metrics = benchmark_queries(model, queries, k, warmup=5, repeats=repeats)
+    # Recall@k = (1 / Q) * sum_i(|truth_i[:k] intersect found_i[:k]| / k).
     metrics["recall_at_k"] = recall_at_k(truth, found, k)
     return metrics
 
-
+# Collect query metrics and index construction costs.
+# Input: Built model, algorithm, parameters, build time, queries, truth, k, repetitions.
+# Output: One benchmark result dictionary.
 def measure_configuration(model, algorithm, params, build_s, queries, truth, k, repeats):
     metrics = measure(model, queries, truth, k, repeats)
     return {"algorithm": algorithm, "parameters": dict(params),
             "build_seconds": float(build_s),
+            # Estimated index memory (MiB) = index_bytes / 2^20.
             "index_memory_mb_estimate": float(model.index_bytes / (1024 ** 2)),
-            "memory_note": "Implementation-specific estimate, not measured process RSS",
-            **metrics}
+            "memory_note": "Implementation-specific estimate, not measured process RSS", **metrics}
 
-
+# Build and evaluate one index configuration.
+# Input: Algorithm, base and query vectors, exact neighbour IDs, metric, k, parameters, seed, repeats.
+# Output: Benchmark result dictionary.
 def evaluate(algorithm, base, queries, truth, metric, k, params, seed, repeats):
     model = make_model(algorithm, metric, params, seed, k)
     start = perf_counter()
     model.fit(base)
+    # Index build time (s) = end time - start time.
     build_s = perf_counter() - start
     return measure_configuration(model, algorithm, params, build_s, queries, truth, k, repeats)
 
-
+# Evaluate structured configurations, reusing indexes for query-only changes.
+# Input: Algorithm, base, queries, truth, metric, k, configurations, seed, repetitions.
+# Output: Iterator of benchmark result dictionaries with reuse flags.
 def structured_evaluations(algorithm, base, queries, truth, metric, k, configs, seed, repeats):
-    """Reuse a built index only when the varied parameter is query-only."""
+    # Reuse a built index only when the varied parameter is query-only.
     param, _ = EFFORTS[algorithm]
     model, previous_profile, build_s = None, None, None
     for params in configs:
@@ -153,6 +148,7 @@ def structured_evaluations(algorithm, base, queries, truth, metric, k, configs, 
             model = make_model(algorithm, metric, params, seed, k)
             start = perf_counter()
             model.fit(base)
+            # Index build time (s) = end time - start time.
             build_s = perf_counter() - start
         else:
             setattr(model, param, params[param])
@@ -161,16 +157,23 @@ def structured_evaluations(algorithm, base, queries, truth, metric, k, configs, 
         row["index_reused_during_tuning"] = reused
         yield row
 
-
+# Select the fastest feasible configuration, or the highest-recall fallback.
+# Input: Benchmark result rows and target recall.
+# Output: Selected row and a Boolean indicating whether the target was met.
 def select_best(rows, target):
     if not rows:
         raise ValueError("No candidate configurations to select")
+    # Feasible set = {c : Recall@k(c) >= target}.
     feasible = [r for r in rows if r["recall_at_k"] >= target]
     if feasible:
+        # Among feasible configurations, minimize median latency; break ties by higher recall.
         return min(feasible, key=lambda r: (r["median_latency_ms"], -r["recall_at_k"])), True
+    # Otherwise maximize recall; break ties by lower median latency.
     return min(rows, key=lambda r: (-r["recall_at_k"], r["median_latency_ms"])), False
 
-
+# Save benchmark rows as a CSV file.
+# Input: Output path and result dictionaries.
+# Output: CSV file (no file written if rows is empty).
 def write_csv(path, rows):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,10 +184,11 @@ def write_csv(path, rows):
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()
         for row in rows:
-            writer.writerow({k: json.dumps(v, sort_keys=True) if isinstance(v, (list, dict)) else v
-                             for k, v in row.items()})
+            writer.writerow({k: json.dumps(v, sort_keys=True) if isinstance(v, (list, dict)) else v for k, v in row.items()})
 
-
+# Aggregate test metrics across index-build seeds by algorithm and database size.
+# Input: Individual scaling result rows.
+# Output: Summary rows with means, standard deviations, target flags, and speedup.
 def summarize_scaling(rows):
     from collections import defaultdict
     grouped = defaultdict(list)
@@ -199,32 +203,44 @@ def summarize_scaling(rows):
                   "target_recall": group[0]["target_recall"], "n_index_seeds": len(group),
                   "validation_target_met": all(r["target_met_on_validation"] for r in group),
                   "test_target_met_all_seeds": all(r["test_target_met"] for r in group),
+                  # Target-meeting fraction = number of successful seed runs / number of runs.
                   "test_target_meeting_fraction": sum(r["test_target_met"] for r in group)/len(group),
                   "parameters": group[0]["parameters"]}
         for metric in metrics:
             values = np.asarray([row[metric] for row in group], dtype=float)
+            # Mean = sum(x_i) / m, where m is the number of runs.
             result[metric + "_mean"] = float(values.mean())
+            # Sample SD = sqrt(sum((x_i - mean)^2) / (m - 1)); use 0 for one run.
             result[metric + "_sd"] = float(values.std(ddof=1)) if len(values) > 1 else 0.0
         summary.append(result)
     exact_by_size = {item["n_base"]: item for item in summary if item["algorithm"] == "knn"}
     for item in summary:
         baseline = exact_by_size.get(item["n_base"])
+        # Speedup = mean exact median latency / mean algorithm median latency at the same size.
         item["speedup_vs_exact_median"] = (
             baseline["median_latency_ms_mean"] / item["median_latency_ms_mean"]
             if baseline and item["median_latency_ms_mean"] > 0 else None)
     return summary
 
-
+# Create a recall-target directory label.
+# Input: Recall threshold between 0 and 1.
+# Output: Label such as r900 for 90% recall.
 def label_for_target(target: float) -> str:
+    # Label number = round(target * 1000), padded to at least three digits.
     return "r" + str(round(target * 1000)).zfill(3)
 
-
+# Generate reproducible, disjoint validation and test query IDs.
+# Input: Starting row offset, validation count, test count, and split seed.
+# Output: Two arrays of absolute HDF5 query row IDs.
 def query_split_ids(offset, n_validation, n_test, seed):
-    """Absolute row IDs in the HDF5 test array; offset 0 preserves Experiment A."""
+    # Absolute row IDs in the HDF5 test array; offset 0 preserves Experiment A.
+    # Permute IDs 0 to (n_validation + n_test - 1), then add the offset.
     ids = np.random.default_rng(seed).permutation(n_validation + n_test) + offset
     return ids[:n_validation], ids[n_validation:]
 
-
+# Run the complete tuning and held-out evaluation pipeline.
+# Input: CLI arguments specifying dataset, sizes, algorithms, k, recall targets, and seeds.
+# Output: Tuning, scaling, summary, and cost CSV files plus metadata JSON (or a dry-run summary).
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, required=True)
@@ -285,13 +301,15 @@ def main(argv=None):
                   f"tuning configurations; {len(args.sizes)} sizes; {len(args.seeds)} seeds")
         print(f"Recall targets: {targets}, include exact baseline: {include_knn}; query offset: {args.query_offset}")
         return
-
+    
+    # Load the required database prefix and split the queries without overlap.
     max_n = max(args.sizes + [args.tune_size])
     requested_queries = args.query_offset + args.tune_queries + args.test_queries
     base, queries, _ = load_hdf5(args.dataset, n_base=max_n, n_queries=requested_queries)
     validation_ids, test_ids = query_split_ids(args.query_offset, args.tune_queries, args.test_queries, args.seed)
     validation, test = queries[validation_ids], queries[test_ids]
-
+    
+    # Compute or load exact k-NN ground truth for validation and each test database size.
     truth_dir = args.output_dir / "truth" / args.dataset.stem
     validation_truth, _, _, _ = get_ground_truth(
         base[:args.tune_size], validation, metric=metric, k=args.k,
@@ -301,7 +319,7 @@ def main(argv=None):
         test_truth[size], _, _, _ = get_ground_truth(
             base[:size], test, metric=metric, k=args.k,
             dataset_name=args.dataset.stem + "_test", output_dir=truth_dir)
-
+    # Tune all candidate configurations using validation queries only.
     tuning_rows, candidates_by_algorithm, tuning_cost = [], {}, {}
     for algorithm in algorithms:
         configs = configs_for(algorithm, args.method, args.trials, args.seed, metric)
@@ -315,6 +333,9 @@ def main(argv=None):
             iterator = structured_evaluations(algorithm, base[:args.tune_size], validation,
                 validation_truth, metric, args.k, configs, args.seed, args.repeats)
         else:
+            # Evaluate legacy configurations, skipping invalid parameter settings.
+            # Input: Configurations and validation data captured from the enclosing scope.
+            # Output: Iterator of successful benchmark rows.
             def legacy_rows():
                 for i, params in enumerate(configs, 1):
                     try:
@@ -335,9 +356,11 @@ def main(argv=None):
         candidates_by_algorithm[algorithm] = successful
         tuning_cost[algorithm] = {"attempted_configurations": len(configs),
             "completed_configurations": len(successful),
+            # Index builds = count of configurations whose index was not reused.
             "index_builds": sum(not r.get("index_reused_during_tuning", False) for r in successful),
+            # Total tuning time (s) = end time - tuning_start.
             "wall_seconds": perf_counter() - tuning_start}
-
+    # Measure the exact baseline once per test size.
     cache, baseline_rows = {}, {}
     if include_knn:
         for size in sorted(set(args.sizes)):
@@ -347,6 +370,7 @@ def main(argv=None):
                        n_queries=len(test), k=args.k, seed=args.seed, target_met_on_validation=True)
             baseline_rows[size] = row
             print(f"Exact baseline n={size} median={row['median_latency_ms']:.4f} ms", flush=True)
+    # Select parameters on validation data, then evaluate on disjoint test queries.
     for target in targets:
         selected = {}
         rows = [dict(baseline_rows[s], target_recall=target,
@@ -362,6 +386,7 @@ def main(argv=None):
             selected[algorithm] = {"parameters": params, "validation_recall": best["recall_at_k"],
                                    "validation_latency_ms": best["median_latency_ms"],
                                    "validation_target_met": meets_validation}
+            # Reuse identical test measurements across recall thresholds.
             for size in sorted(set(args.sizes)):
                 for seed in args.seeds:
                     cache_key = (algorithm, size, seed, json.dumps(params, sort_keys=True))
@@ -375,6 +400,7 @@ def main(argv=None):
                     rows.append(dict(measured, target_recall=target,
                                      target_met_on_validation=meets_validation,
                                      test_target_met=measured["recall_at_k"] >= target))
+        # Save results and reproducibility metadata for the selected recall threshold.
         root = args.output_dir / label_for_target(target) if len(targets) > 1 else args.output_dir
         folder = root / args.dataset.stem
         write_csv(folder / "tuning.csv", tuning_rows)
@@ -402,12 +428,10 @@ def main(argv=None):
             "machine": platform.machine(), "processor": platform.processor(), "cpu_count": os.cpu_count(),
             "thread_env": {key: os.environ.get(key) for key in
                            ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")},
-            "selected": selected,
-        }
+            "selected": selected,}
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         print(f"Saved threshold {target:.3f} to {folder}", flush=True)
-
 
 if __name__ == "__main__":
     main()
