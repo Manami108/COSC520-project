@@ -61,8 +61,11 @@ Datasets are provided by [ANN-Benchmarks](https://github.com/erikbern/ann-benchm
 # Synthetic data (no download required)
 python demo.py
 
-# SIFT-128
+# SIFT-128 (2,000 database vectors, 20 query vectors, retrieving the 10 nearest neighbours for each query)
 python demo.py --dataset data/sift-128-euclidean.hdf5 --n-base 2000 --n-queries 20 --k 10
+
+# GloVe-100 (2,000 database vectors, 20 query vectors, retrieving the 10 nearest neighbours for each query)
+python demo.py --dataset data/glove-100-angular.hdf5 --n-base 2000 --n-queries 20 --k 10
 ```
 
 Compare retrieved neighbours, recall and latency across all five algorithms. Use the query navigation and search-effort buttons to inspect the results. PCA is used only for visualization, and retrieval uses the original vector space.
