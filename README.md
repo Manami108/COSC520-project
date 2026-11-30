@@ -57,6 +57,10 @@ Datasets are provided by [ANN-Benchmarks](https://github.com/erikbern/ann-benchm
 
 ## 4. Interactive Demo
 
+🎥 **[Watch our 5-minute demo video](https://drive.google.com/drive/folders/14iF-uBwRqR6uHyievHHl-67hl0JpaKEY?usp=sharing)**
+
+To run the interactive demo locally, follow the instructions below.
+
 ```bash
 # Synthetic data (no download required)
 python demo.py
