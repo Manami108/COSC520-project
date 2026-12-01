@@ -1,0 +1,5 @@
+[flake8]
+max-line-length = 100
+# E203 conflicts with the black formatter (whitespace before slice colons).
+extend-ignore = E203
+exclude = .git,__pycache__,.venv,results,data

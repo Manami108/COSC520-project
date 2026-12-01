@@ -1,3 +1,4 @@
+"""Unit tests for tuning, target selection and plotting utilities."""
 
 import csv
 import json
@@ -8,44 +9,64 @@ import h5py
 import numpy as np
 from algorithms.ivf import IVFIndex
 from evaluate import benchmark_queries
-from experiments.benchmark import (configs_for, label_for_target, main as benchmark_main, make_model, select_best)
+from experiments.benchmark import (
+    configs_for,
+    label_for_target,
+    main as benchmark_main,
+    make_model,
+    select_best,
+)
 from experiments.plots import frontier, grouped_by_algorithm_size, plot_dataset
 
+
 class TestExperimentTools(unittest.TestCase):
-    # Create a synthetic benchmark record.
+    """Tests for configuration grids, Pareto frontiers and target selection."""
+
     @staticmethod
     def record(recall, latency, algorithm="ivf", n=100):
-        return {"algorithm": algorithm, "recall_at_k": recall,
-                "median_latency_ms": latency, "n_base": n,
-                # Mock P95 latency = 1.1 * latency (synthetic value, not measured).
-                "build_seconds": .01, "p95_latency_ms": latency * 1.1,
-                "index_memory_mb_estimate": .25, "seed": 42,
-                "parameters": {"nprobe": 2}, "target_recall": .9,
-                "test_target_met": recall >= .9}
-    # Check Pareto-frontier filtering.
+        """Create a synthetic benchmark record."""
+        return {
+            "algorithm": algorithm,
+            "recall_at_k": recall,
+            "median_latency_ms": latency,
+            "n_base": n,
+            # Mock P95 latency = 1.1 * latency (synthetic value, not measured).
+            "build_seconds": 0.01,
+            "p95_latency_ms": latency * 1.1,
+            "index_memory_mb_estimate": 0.25,
+            "seed": 42,
+            "parameters": {"nprobe": 2},
+            "target_recall": 0.9,
+            "test_target_met": recall >= 0.9,
+        }
+
     def test_pareto_drops_dominated_configurations(self):
-        rows = [self.record(.5, .3), self.record(.7, .2), self.record(.8, .4)]
+        """Check Pareto-frontier filtering."""
+        rows = [self.record(0.5, 0.3), self.record(0.7, 0.2), self.record(0.8, 0.4)]
         result = frontier(rows)
-        self.assertEqual([r["recall_at_k"] for r in result], [.7, .8])
-    # Check configuration selection at a recall target.
+        self.assertEqual([r["recall_at_k"] for r in result], [0.7, 0.8])
+
     def test_target_selection_and_unmet_flag(self):
-        rows = [self.record(.79, .1), self.record(.91, .4), self.record(.95, .6)]
-        best, met = select_best(rows, .90)
+        """Check configuration selection at a recall target."""
+        rows = [self.record(0.79, 0.1), self.record(0.91, 0.4), self.record(0.95, 0.6)]
+        best, met = select_best(rows, 0.90)
         self.assertTrue(met)
-        self.assertEqual(best["recall_at_k"], .91)
-        best, met = select_best(rows, .99)
+        self.assertEqual(best["recall_at_k"], 0.91)
+        best, met = select_best(rows, 0.99)
         self.assertFalse(met)
-        self.assertEqual(best["recall_at_k"], .95)
-    # Check independent construction and query widths.
+        self.assertEqual(best["recall_at_k"], 0.95)
+
     def test_vamana_construction_and_query_width_decoupled(self):
+        """Check independent construction and query widths."""
         configs = configs_for("vamana", "grid", 1, 42, "euclidean")
         self.assertIn("search_L", configs[0])
         self.assertTrue(any(c["search_L"] != c["L"] for c in configs))
         different = next(c for c in configs if c["L"] != c["search_L"])
         model = make_model("vamana", "euclidean", different, 42, 10)
         self.assertNotEqual(model.L, model.search_L)
-    # Check IVF benchmark diagnostics.
+
     def test_ivf_probe_diagnostics_are_exposed(self):
+        """Check IVF benchmark diagnostics."""
         rng = np.random.default_rng(2)
         x = rng.normal(size=(100, 5)).astype(np.float32)
         index = IVFIndex(n_clusters=10, nprobe=1, seed=2).fit(x)
@@ -56,19 +77,21 @@ class TestExperimentTools(unittest.TestCase):
         self.assertGreaterEqual(summary["mean_clusters_probed"], 1)
         self.assertGreaterEqual(summary["mean_ivf_candidates"], 7)
         self.assertLessEqual(summary["median_latency_ms"], summary["p95_latency_ms"])
-    # Check aggregation of benchmark rows.
+
     def test_grouping_seeds(self):
-        rows = [self.record(.8, 1), self.record(.9, 2)]
+        """Check aggregation of benchmark rows."""
+        rows = [self.record(0.8, 1), self.record(0.9, 2)]
         summary = grouped_by_algorithm_size(rows, "recall_at_k")
-        self.assertAlmostEqual(summary[("ivf", 100)][0], .85)
+        self.assertAlmostEqual(summary[("ivf", 100)][0], 0.85)
         self.assertEqual(summary[("ivf", 100)][2], 2)
-    # Check recall-target folder labels.
+
     def test_target_label(self):
-        self.assertEqual(label_for_target(.8), "r800")
-        self.assertEqual(label_for_target(.95), "r950")
-        
-    # Check the benchmark and plotting pipeline.
+        """Check recall-target folder labels."""
+        self.assertEqual(label_for_target(0.8), "r800")
+        self.assertEqual(label_for_target(0.95), "r950")
+
     def test_end_to_end_tune_once_multiple_targets_and_seeds(self):
+        """Check the benchmark and plotting pipeline."""
         rng = np.random.default_rng(3)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -78,13 +101,39 @@ class TestExperimentTools(unittest.TestCase):
                 f.create_dataset("train", data=rng.normal(size=(256, 8)).astype("float32"))
                 f.create_dataset("test", data=rng.normal(size=(16, 8)).astype("float32"))
             out = root / "results"
-            benchmark_main([
-                "--dataset", str(dataset), "--algorithm", "ivf",
-                "--tune-size", "256", "--sizes", "128", "256",
-                "--tune-queries", "5", "--test-queries", "8", "--k", "5",
-                "--trials", "1", "--seed", "42", "--seeds", "42", "123",
-                "--target-recalls", ".8", ".95", "--repeats", "2",
-                "--output-dir", str(out),])
+            benchmark_main(
+                [
+                    "--dataset",
+                    str(dataset),
+                    "--algorithm",
+                    "ivf",
+                    "--tune-size",
+                    "256",
+                    "--sizes",
+                    "128",
+                    "256",
+                    "--tune-queries",
+                    "5",
+                    "--test-queries",
+                    "8",
+                    "--k",
+                    "5",
+                    "--trials",
+                    "1",
+                    "--seed",
+                    "42",
+                    "--seeds",
+                    "42",
+                    "123",
+                    "--target-recalls",
+                    ".8",
+                    ".95",
+                    "--repeats",
+                    "2",
+                    "--output-dir",
+                    str(out),
+                ]
+            )
             for label in ("r800", "r950"):
                 folder = out / label / dataset.stem
                 self.assertTrue((folder / "tuning.csv").exists())
@@ -101,6 +150,7 @@ class TestExperimentTools(unittest.TestCase):
                 metadata = json.loads((folder / "metadata.json").read_text())
                 self.assertEqual(metadata["final_seeds"], [42, 123])
                 self.assertTrue(metadata["knn_timed_baseline"])
+
 
 if __name__ == "__main__":
     unittest.main()

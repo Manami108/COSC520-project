@@ -1,17 +1,22 @@
-# Shared retrieval metrics, query benchmarking, and exact ground-truth caching.
+"""Shared retrieval metrics, query benchmarking, and exact ground-truth caching."""
+
 from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 import numpy as np
 from algorithms.knn import BruteForceKNN
+
 # Invalidate cached ground truth from before deterministic top-k tie handling.
 GROUND_TRUTH_VERSION = "2"
 
-# Calculate mean top-k retrieval recall across queries.
-# Input: Ground-truth and predicted neighbour ID matrices, and k.
-# Output: Mean Recall@k in [0, 1].
+
 def recall_at_k(ground_truth: np.ndarray, predicted: np.ndarray, k: int = 10) -> float:
+    """Calculate mean top-k retrieval recall across queries.
+
+    Input: Ground-truth and predicted neighbour ID matrices, and k.
+    Output: Mean Recall@k in [0, 1].
+    """
     truth = np.asarray(ground_truth)
     pred = np.asarray(predicted)
     if truth.ndim != 2 or pred.ndim != 2 or truth.shape[0] != pred.shape[0] or not len(truth):
@@ -21,15 +26,18 @@ def recall_at_k(ground_truth: np.ndarray, predicted: np.ndarray, k: int = 10) ->
     # Recall@k = (1 / Q) * sum_i(|G_i[:k] intersect P_i[:k]| / k).
     return float(np.mean([len(set(a[:k]) & set(b[:k])) / k for a, b in zip(truth, pred)]))
 
-# Benchmark single-query retrieval with warmup and repeated timings.
-# Input: Fitted index, query matrix, k, warmup count, and repetition count.
-# Output: Neighbour IDs, distances, and timing/diagnostic metrics.
+
 def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, repeats: int = 3):
+    """Benchmark single-query retrieval with warmup and repeated timings.
+
+    Input: Fitted index, query matrix, k, warmup count, and repetition count.
+    Output: Neighbour IDs, distances, and timing/diagnostic metrics.
+    """
     qarray = np.asarray(queries)
     if qarray.ndim != 2 or not len(qarray) or repeats < 1 or warmup < 0:
         raise ValueError("Need nonempty (Q,D) queries, nonnegative warmup and positive repeats")
     # Warm up the index before recording timed queries.
-    for q in qarray[:min(warmup, len(qarray))]:
+    for q in qarray[: min(warmup, len(qarray))]:
         index.query(q, k=k)
     per_query_ms = []
     neighbors, distances = [], []
@@ -73,7 +81,8 @@ def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, re
         # Sample SD = sqrt(sum((t_i - mean)^2) / (Q - 1)); 0 for Q = 1.
         "latency_std_ms": float(timings.std(ddof=1)) if len(timings) > 1 else 0.0,
         # Estimated sequential QPS = 1000 / mean latency (ms).
-        "queries_per_second": float(1000.0 / mean) if mean > 0 else float("inf"),}
+        "queries_per_second": float(1000.0 / mean) if mean > 0 else float("inf"),
+    }
     if candidate_counts:
         # Mean candidates = sum(c_i) / number of recorded candidate counts.
         result["mean_candidates"] = float(np.mean(candidate_counts))
@@ -94,10 +103,13 @@ def benchmark_queries(index, queries: np.ndarray, k: int, *, warmup: int = 5, re
         result["graph_reachability"] = float(reachability())
     return np.asarray(neighbors), np.asarray(distances), result
 
-# Identify the exact database and query arrays using a content hash.
-# Input: Base and query arrays.
-# Output: First 16 hexadecimal characters of the SHA-256 digest.
+
 def _fingerprint(base: np.ndarray, queries: np.ndarray) -> str:
+    """Identify the exact database and query arrays using a content hash.
+
+    Input: Base and query arrays.
+    Output: First 16 hexadecimal characters of the SHA-256 digest.
+    """
     # Hash array shape, data type, and raw bytes for both inputs.
     h = sha256()
     for array in (base, queries):
@@ -107,31 +119,51 @@ def _fingerprint(base: np.ndarray, queries: np.ndarray) -> str:
         h.update(memoryview(array).cast("B"))
     return h.hexdigest()[:16]
 
-# Construct a unique cache path for exact search results.
-# Input: Output directory, dataset name, sizes, k, metric, and fingerprint.
-# Output: Path to the ground-truth NPZ file.
-def ground_truth_file(output_dir: Path, name: str, n_base: int, n_queries: int, k: int, metric: str, fingerprint: str) -> Path:
+
+def ground_truth_file(
+    output_dir: Path, name: str, n_base: int, n_queries: int, k: int, metric: str, fingerprint: str
+) -> Path:
+    """Construct a unique cache path for exact search results.
+
+    Input: Output directory, dataset name, sizes, k, metric, and fingerprint.
+    Output: Path to the ground-truth NPZ file.
+    """
     safe = "".join(char if char.isalnum() or char in "-_" else "_" for char in name)
     return Path(output_dir) / f"{safe}_n{n_base}_q{n_queries}_k{k}_{metric}_{fingerprint}.npz"
 
-# Load valid cached exact neighbours or compute and save them.
-# Input: Base and query arrays, metric, k, dataset name, cache directory, chunk size.
-# Output: Neighbour IDs, distances, cache path, and cache-hit flag.
-def get_ground_truth(base: np.ndarray, queries: np.ndarray, *, metric: str, k: int,
-                     dataset_name: str, output_dir: Path = Path("results/ground_truth"),
-                     chunk_size: int = 8192) -> tuple[np.ndarray, np.ndarray, Path, bool]:
+
+def get_ground_truth(
+    base: np.ndarray,
+    queries: np.ndarray,
+    *,
+    metric: str,
+    k: int,
+    dataset_name: str,
+    output_dir: Path = Path("results/ground_truth"),
+    chunk_size: int = 8192,
+) -> tuple[np.ndarray, np.ndarray, Path, bool]:
+    """Load valid cached exact neighbours or compute and save them.
+
+    Input: Base and query arrays, metric, k, dataset name, cache directory, chunk size.
+    Output: Neighbour IDs, distances, cache path, and cache-hit flag.
+    """
     if not 1 <= k <= len(base):
         raise ValueError("k must fit the database")
     output_dir = Path(output_dir)
     fingerprint = _fingerprint(base, queries)
-    path = ground_truth_file(output_dir, dataset_name, len(base), len(queries), k, metric, fingerprint)
+    path = ground_truth_file(
+        output_dir, dataset_name, len(base), len(queries), k, metric, fingerprint
+    )
     # Reuse cached results only if the version and output shapes match.
     if path.exists():
         with np.load(path) as saved:
             ids, ds = saved["neighbors"], saved["distances"]
             version = saved["version"].item() if "version" in saved else None
-        if (version == GROUND_TRUTH_VERSION and ids.shape == (len(queries), k)
-                and ds.shape == ids.shape):
+        if (
+            version == GROUND_TRUTH_VERSION
+            and ids.shape == (len(queries), k)
+            and ds.shape == ids.shape
+        ):
             return ids, ds, path, True
     output_dir.mkdir(parents=True, exist_ok=True)
     # Compute exact top-k results for the actual database subset.
@@ -142,5 +174,12 @@ def get_ground_truth(base: np.ndarray, queries: np.ndarray, *, metric: str, k: i
         ids, ds = exact.query(query, k=k)
         neighbors[i], distances[i] = ids[0], ds[0]
     # Save exact results and cache metadata for reproducible reuse.
-    np.savez_compressed(path, neighbors=neighbors, distances=distances, metric=np.asarray(metric), fingerprint=np.asarray(fingerprint), version=np.asarray(GROUND_TRUTH_VERSION))
+    np.savez_compressed(
+        path,
+        neighbors=neighbors,
+        distances=distances,
+        metric=np.asarray(metric),
+        fingerprint=np.asarray(fingerprint),
+        version=np.asarray(GROUND_TRUTH_VERSION),
+    )
     return neighbors, distances, path, False
