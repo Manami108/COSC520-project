@@ -162,6 +162,7 @@ performance summaries used for our final analysis.
 COSC520-project/
 ├── algorithms/
 │   ├── __init__.py
+│   ├── base.py          # shared ANNIndex interface (fit / query / index_bytes)
 │   ├── common.py
 │   ├── knn.py
 │   ├── lsh.py

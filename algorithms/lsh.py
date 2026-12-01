@@ -1,16 +1,35 @@
-# Locality-sensitive hashing using scaled Gaussian projections and hash buckets.
+"""Locality-sensitive hashing using scaled Gaussian projections and hash buckets."""
+
 from __future__ import annotations
 from collections import defaultdict
 import sys
 import numpy as np
 from .common import prepare_vectors, distances_to_query, nearest, output_distances
+from .base import ANNIndex
 
-class LSHIndex:
-    # Initialize LSH parameters and empty index structures.
-    # Input: metric, n_tables (table count), n_hashes (projections per table), bucket_width, fallback_candidates (target minimum candidates), seed.
-    # Output: Initialized LSHIndex object.
-    def __init__(self, metric="cosine", n_tables=8, n_hashes=4,
-                 bucket_width=1.0, fallback_candidates=64, seed=42):
+
+class LSHIndex(ANNIndex):
+    """Locality-sensitive hashing index (Datar et al., 2004).
+
+    Builds L hash tables, each keyed by h concatenated Gaussian p-stable hashes, and
+    re-ranks the vectors found in the query's buckets with exact distances.
+    """
+
+    def __init__(
+        self,
+        metric="cosine",
+        n_tables=8,
+        n_hashes=4,
+        bucket_width=1.0,
+        fallback_candidates=64,
+        seed=42,
+    ):
+        """Initialize LSH parameters and empty index structures.
+
+        Input: metric, n_tables (table count), n_hashes (projections per table), bucket_width,
+            fallback_candidates (target minimum candidates), seed.
+        Output: Initialized LSHIndex object.
+        """
         if metric not in ("cosine", "euclidean"):
             raise ValueError("metric must be 'cosine' or 'euclidean'")
         if n_tables < 1 or not 1 <= n_hashes <= 63 or bucket_width <= 0 or fallback_candidates < 0:
@@ -31,10 +50,12 @@ class LSHIndex:
         self.last_candidate_counts = []
         self.last_fallback_flags = []
 
-    # Generate a compound hash key for each row in one table.
-    # Input: rows (matrix of vectors), table_id (hash table index).
-    # Output: List of tuples of integer hash codes.
     def _hash_rows(self, rows, table_id):
+        """Generate a compound hash key for each row in one table.
+
+        Input: rows (matrix of vectors), table_id (hash table index).
+        Output: List of tuples of integer hash codes.
+        """
         # Random projection: p_j(x) = a_j dot x.
         projection = rows @ self._projections[table_id].T
         # Scaled projection: z_j(x) = p_j(x) / s_j, where s_j is the stored scale.
@@ -44,11 +65,13 @@ class LSHIndex:
         codes = np.floor((normalized + self._offsets[table_id]) / self.bucket_width)
         # Compound key: g(x) = (h_1(x), ..., h_H(x)), where H = n_hashes.
         return [tuple(int(v) for v in row) for row in codes]
-    
-    # Build all LSH tables and prepare fallback candidates.
-    # Input: vectors (n x d database matrix).
-    # Output: Fitted LSHIndex object with hash tables and projection parameters.
+
     def fit(self, vectors):
+        """Build all LSH tables and prepare fallback candidates.
+
+        Input: vectors (n x d database matrix).
+        Output: Fitted LSHIndex object with hash tables and projection parameters.
+        """
         # Validate vectors and L2-normalize when using cosine distance.
         self.vectors = prepare_vectors(vectors, self.metric)
         n, d = self.vectors.shape
@@ -60,56 +83,53 @@ class LSHIndex:
         # Select up to 2,048 vectors to estimate projection scales.
         sample_ids = sample_rng.choice(n, size=min(n, 2048), replace=False)
         sample = self.vectors[sample_ids]
-        
+
         # Allocate projection, scale and offset arrays for every hash table.
-        self._projections = np.empty(
-            (self.n_tables, self.n_hashes, d), dtype=np.float32)
-        self._scales = np.empty(
-            (self.n_tables, self.n_hashes), dtype=np.float32)
-        self._offsets = np.empty(
-            (self.n_tables, self.n_hashes), dtype=np.float32)
+        self._projections = np.empty((self.n_tables, self.n_hashes, d), dtype=np.float32)
+        self._scales = np.empty((self.n_tables, self.n_hashes), dtype=np.float32)
+        self._offsets = np.empty((self.n_tables, self.n_hashes), dtype=np.float32)
         self._tables = []
 
         # Construct each hash table independently.
         # Input: Prepared vectors, sample, and table-specific random seed.
         # Output: Mapping from compound hash keys to database vector IDs.
         for t in range(self.n_tables):
-            rng_table = np.random.default_rng(
-                np.random.SeedSequence([self.seed, 1, t]))
+            rng_table = np.random.default_rng(np.random.SeedSequence([self.seed, 1, t]))
             # Gaussian projection: a_j ~ N(0, I_d).
             projection = rng_table.normal(size=(self.n_hashes, d)).astype(np.float32)
             self._projections[t] = projection
             # Scale: s_j = max(std(a_j dot x over sampled vectors), 1e-6).
             # The positive floor prevents division by zero.
-            self._scales[t] = np.maximum(
-                np.std(sample @ projection.T, axis=0), 1e-6)
+            self._scales[t] = np.maximum(np.std(sample @ projection.T, axis=0), 1e-6)
             # Random offset: b_j ~ Uniform(0, w).
-            self._offsets[t] = rng_table.uniform(
-                0, self.bucket_width, size=self.n_hashes).astype(np.float32)
-            
+            self._offsets[t] = rng_table.uniform(0, self.bucket_width, size=self.n_hashes).astype(
+                np.float32
+            )
+
             # Hash database vectors in chunks and group IDs with matching keys.
             buckets = defaultdict(list)
             for start in range(0, n, 4096):
                 for j, key in enumerate(
-                    self._hash_rows(self.vectors[start:start + 4096], t), start):
+                    self._hash_rows(self.vectors[start : start + 4096], t), start
+                ):
                     buckets[key].append(j)
             self._tables.append(dict(buckets))
         # Sample reproducible fallback IDs independently of the hash tables.
-        fallback_rng = np.random.default_rng(
-            np.random.SeedSequence([self.seed, 2]))
+        fallback_rng = np.random.default_rng(np.random.SeedSequence([self.seed, 2]))
         # Fallback sample size: min(n, max(fallback_candidates, 1)).
         count = min(n, max(self.fallback_candidates, 1))
-        self._fallback_ids = fallback_rng.choice(
-            n, size=count, replace=False).astype(np.int64)
+        self._fallback_ids = fallback_rng.choice(n, size=count, replace=False).astype(np.int64)
         self.last_candidate_counts = []
         self.last_fallback_flags = []
         return self
 
-    # Estimate index memory (not measured process memory).
-    # Input: Stored vectors, projection parameters and hash tables.
-    # Output: Estimated memory in bytes; zero before fitting.
     @property
     def index_bytes(self):
+        """Estimate index memory (not measured process memory).
+
+        Input: Stored vectors, projection parameters and hash tables.
+        Output: Estimated memory in bytes; zero before fitting.
+        """
         if self.vectors is None:
             return 0
         # Estimated entry bytes = n_tables * n * (8 + Python integer size).
@@ -117,13 +137,21 @@ class LSHIndex:
         # Estimated key bytes = 72 * total number of distinct table keys.
         estimated_keys = sum(len(t) * 72 for t in self._tables)
         # Total estimate = array bytes + estimated entry bytes + estimated key bytes.
-        return int(self.vectors.nbytes + self._projections.nbytes + self._scales.nbytes
-                   + self._offsets.nbytes + estimated_table_entries + estimated_keys)
+        return int(
+            self.vectors.nbytes
+            + self._projections.nbytes
+            + self._scales.nbytes
+            + self._offsets.nbytes
+            + estimated_table_entries
+            + estimated_keys
+        )
 
-    # Retrieve approximate nearest neighbours from matching hash buckets.
-    # Input: queries (m x d matrix or single vector), k (neighbour count).
-    # Output: Two (m, k) arrays of neighbour IDs and distances.
     def query(self, queries, k=10):
+        """Retrieve approximate nearest neighbours from matching hash buckets.
+
+        Input: queries (m x d matrix or single vector), k (neighbour count).
+        Output: Two (m, k) arrays of neighbour IDs and distances.
+        """
         if self.vectors is None:
             raise RuntimeError("Call fit() first")
         if not 1 <= k <= len(self.vectors):

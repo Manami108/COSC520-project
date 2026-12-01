@@ -1,13 +1,20 @@
+"""Exact (brute-force) k-nearest-neighbour search, used as the ground-truth baseline."""
+
 from __future__ import annotations
 import numpy as np
 from .common import prepare_vectors
+from .base import ANNIndex
 
-# Exact nearest-neighbour search using chunked exhaustive distance computation.
-class BruteForceKNN:
-    # Initialize the exact-search configuration.
-    # Input: metric (euclidean or cosine), chunk_size (vectors per block).
-    # Output: Initialized BruteForceKNN object.
+
+class BruteForceKNN(ANNIndex):
+    """Exact nearest-neighbour search using chunked exhaustive distance computation."""
+
     def __init__(self, metric: str = "euclidean", chunk_size: int = 8192):
+        """Initialize the exact-search configuration.
+
+        Input: metric (euclidean or cosine), chunk_size (vectors per block).
+        Output: Initialized BruteForceKNN object.
+        """
         if metric not in {"euclidean", "cosine"}:
             raise ValueError("metric must be 'euclidean' or 'cosine'")
         if chunk_size < 1:
@@ -16,29 +23,38 @@ class BruteForceKNN:
         self.chunk_size = chunk_size
         self.vectors: np.ndarray | None = None
 
-    # Validate and preprocess vectors; normalize for cosine distance.
-    # Input: values (one vector or a matrix of vectors).
-    # Output: Contiguous float32 matrix.
     def _prepare(self, values: np.ndarray) -> np.ndarray:
+        """Validate and preprocess vectors; normalize for cosine distance.
+
+        Input: values (one vector or a matrix of vectors).
+        Output: Contiguous float32 matrix.
+        """
         return prepare_vectors(values, self.metric)
-    # Store all database vectors without building an auxiliary index.
-    # Input: vectors (n x d database matrix).
-    # Output: Fitted BruteForceKNN object.
+
     def fit(self, vectors: np.ndarray) -> "BruteForceKNN":
+        """Store all database vectors without building an auxiliary index.
+
+        Input: vectors (n x d database matrix).
+        Output: Fitted BruteForceKNN object.
+        """
         self.vectors = self._prepare(vectors)
         return self
 
-    # Report the memory occupied by the stored vector array.
-    # Input: Stored vectors (if fitted).
-    # Output: Number of bytes; zero before fitting.
     @property
     def index_bytes(self) -> int:
+        """Report the memory occupied by the stored vector array.
+
+        Input: Stored vectors (if fitted).
+        Output: Number of bytes; zero before fitting.
+        """
         return 0 if self.vectors is None else self.vectors.nbytes
 
-    # Find the exact k nearest neighbours for each query.
-    # Input: queries (m x d matrix or single vector), k (neighbour count).
-    # Output: Two (m, k) arrays of neighbour IDs and distances.
     def query(self, queries: np.ndarray, k: int = 10) -> tuple[np.ndarray, np.ndarray]:
+        """Find the exact k nearest neighbours for each query.
+
+        Input: queries (m x d matrix or single vector), k (neighbour count).
+        Output: Two (m, k) arrays of neighbour IDs and distances.
+        """
         if self.vectors is None:
             raise RuntimeError("Call fit() before query()")
         if not 1 <= k <= len(self.vectors):
@@ -79,7 +95,7 @@ class BruteForceKNN:
                     cutoff = np.max(sq_dists[local])
                     closer = local[sq_dists[local] < cutoff]
                     tied = np.flatnonzero(sq_dists == cutoff)
-                    local = np.concatenate((closer, tied[:take - len(closer)]))
+                    local = np.concatenate((closer, tied[: take - len(closer)]))
                 # Merge local and previous top-k candidates using global vector IDs.
                 candidate_indices = np.concatenate((best_indices, local + start))
                 candidate_sq_dists = np.concatenate((best_sq_dists, sq_dists[local]))

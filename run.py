@@ -1,4 +1,5 @@
-# Command-line entry point for individual nearest-neighbour experiments.
+"""Command-line entry point for individual nearest-neighbour experiments."""
+
 import argparse
 import json
 from hashlib import sha256
@@ -12,29 +13,69 @@ from algorithms.lsh import LSHIndex
 from algorithms.ivf import IVFIndex
 from algorithms.hnsw import HNSWIndex
 from algorithms.vamana import VamanaIndex
-# Create the selected search model using command-line parameters.
-# Input: Parsed CLI arguments and distance metric.
-# Output: Unfitted index and its parameter dictionary.
+
+
 def build_index(args, metric):
+    """Create the selected search model using command-line parameters.
+
+    Input: Parsed CLI arguments and distance metric.
+    Output: Unfitted index and its parameter dictionary.
+    """
     if args.algorithm == "knn":
-        return BruteForceKNN(metric=metric, chunk_size=args.chunk_size), {"chunk_size": args.chunk_size}
+        return BruteForceKNN(metric=metric, chunk_size=args.chunk_size), {
+            "chunk_size": args.chunk_size
+        }
     if args.algorithm == "lsh":
-        kw = dict(metric=metric, n_tables=args.lsh_tables, n_hashes=args.lsh_hashes, bucket_width=args.bucket_width, fallback_candidates=args.lsh_fallback, seed=args.seed)
+        kw = dict(
+            metric=metric,
+            n_tables=args.lsh_tables,
+            n_hashes=args.lsh_hashes,
+            bucket_width=args.bucket_width,
+            fallback_candidates=args.lsh_fallback,
+            seed=args.seed,
+        )
         return LSHIndex(**kw), kw
     if args.algorithm == "ivf":
-        kw = dict(metric=metric, n_clusters=args.n_clusters, nprobe=args.nprobe, train_size=args.train_size, max_iter=args.kmeans_iter, seed=args.seed)
+        kw = dict(
+            metric=metric,
+            n_clusters=args.n_clusters,
+            nprobe=args.nprobe,
+            train_size=args.train_size,
+            max_iter=args.kmeans_iter,
+            seed=args.seed,
+        )
         return IVFIndex(**kw), kw
     if args.algorithm == "vamana":
-        kw = dict(metric=metric, R=args.vamana_R, L=args.vamana_L, alpha=args.vamana_alpha, search_L=args.vamana_search_L, passes=args.vamana_passes, seed=args.seed)
+        kw = dict(
+            metric=metric,
+            R=args.vamana_R,
+            L=args.vamana_L,
+            alpha=args.vamana_alpha,
+            search_L=args.vamana_search_L,
+            passes=args.vamana_passes,
+            seed=args.seed,
+        )
         return VamanaIndex(**kw), kw
-    kw = dict(metric=metric, M=args.M, ef_construction=args.ef_construction, ef_search=args.ef_search, seed=args.seed)
+    kw = dict(
+        metric=metric,
+        M=args.M,
+        ef_construction=args.ef_construction,
+        ef_search=args.ef_search,
+        seed=args.seed,
+    )
     return HNSWIndex(**kw), kw
-# Run a single benchmark configuration or prepare ground truth only.
-# Input: CLI arguments for data, algorithm, search parameters, and timing.
-# Output: JSON benchmark result or ground-truth cache information; no return value.
+
+
 def main(argv=None):
+    """Run a single benchmark configuration or prepare ground truth only.
+
+    Input: CLI arguments for data, algorithm, search parameters, and timing.
+    Output: JSON benchmark result or ground-truth cache information; no return value.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--algorithm", choices=["knn", "lsh", "ivf", "hnsw", "vamana"], default="knn")
+    parser.add_argument(
+        "--algorithm", choices=["knn", "lsh", "ivf", "hnsw", "vamana"], default="knn"
+    )
     parser.add_argument("--dataset", type=Path, help="ANN-Benchmarks HDF5; omit for synthetic")
     parser.add_argument("--n-base", type=int, default=10_000)
     parser.add_argument("--n-queries", type=int, default=25)
@@ -70,7 +111,7 @@ def main(argv=None):
         parser.error("timing-repeats must be >= 1")
     if args.n_base < 1 or args.n_queries < 1 or args.k < 1 or args.k > args.n_base:
         parser.error("n-base, n-queries, k must be positive, with k <= n-base")
-        
+
     # Load an ANN-Benchmarks subset or generate independent synthetic data.
     if args.dataset:
         base, queries, official_truth = load_hdf5(args.dataset, args.n_base, args.n_queries)
@@ -87,23 +128,28 @@ def main(argv=None):
     # Use exact ground truth for the selected database and query subset.
     if args.algorithm == "knn" and not args.ground_truth_only:
         ground_truth, truth_distances, truth_path, cached = get_ground_truth(
-            base, queries, metric=metric, k=args.k, dataset_name=dataset_name,
-            output_dir=args.output_dir / "ground_truth", chunk_size=args.chunk_size)
+            base,
+            queries,
+            metric=metric,
+            k=args.k,
+            dataset_name=dataset_name,
+            output_dir=args.output_dir / "ground_truth",
+            chunk_size=args.chunk_size,
+        )
     else:
         print("Preparing exact top-k ground truth (may be slow for large subsets)...", flush=True)
         ground_truth, truth_distances, truth_path, cached = get_ground_truth(
-        base, queries,
-        metric=metric,
-        k=args.k,
-        dataset_name=dataset_name,
-        output_dir=args.output_dir / "ground_truth",
-        chunk_size=args.chunk_size)
+            base,
+            queries,
+            metric=metric,
+            k=args.k,
+            dataset_name=dataset_name,
+            output_dir=args.output_dir / "ground_truth",
+            chunk_size=args.chunk_size,
+        )
     # Return cache information without running the timed benchmark.
     if args.ground_truth_only:
-        print(json.dumps({
-            "ground_truth": str(truth_path),
-            "cached": cached
-        }, indent=2))
+        print(json.dumps({"ground_truth": str(truth_path), "cached": cached}, indent=2))
         return
     # Construct and fit the requested index before measuring search.
     model, parameters = build_index(args, metric)
@@ -112,12 +158,21 @@ def main(argv=None):
     # Build time (s) = end time - start time.
     build_seconds = perf_counter() - start
     # Measure repeated single-query latency and collect retrieval diagnostics.
-    neighbors, distances, search_metrics = benchmark_queries(model, queries, args.k, repeats=args.timing_repeats)
+    neighbors, distances, search_metrics = benchmark_queries(
+        model, queries, args.k, repeats=args.timing_repeats
+    )
     stats = {
-        "algorithm": args.algorithm, "dataset": dataset_name, "metric": metric,
-        "n_base": len(base), "n_queries": len(queries), "dimensions": base.shape[1],
-        "k": args.k, "parameters": parameters, "seed": args.seed,
-        "build_seconds": build_seconds, "timing_repeats": args.timing_repeats,
+        "algorithm": args.algorithm,
+        "dataset": dataset_name,
+        "metric": metric,
+        "n_base": len(base),
+        "n_queries": len(queries),
+        "dimensions": base.shape[1],
+        "k": args.k,
+        "parameters": parameters,
+        "seed": args.seed,
+        "build_seconds": build_seconds,
+        "timing_repeats": args.timing_repeats,
         "index_bytes_estimate": model.index_bytes,
         # Estimated index memory (MiB) = index bytes / 2^20.
         "index_memory_mb_estimate": model.index_bytes / (1024 * 1024),
@@ -126,12 +181,17 @@ def main(argv=None):
         "ground_truth_file": str(truth_path),
         "ground_truth_cached": cached,
         # Compare with official ground truth only when it is available.
-        "official_recall_at_k": (recall_at_k(official_truth, neighbors, args.k)
-                                 if official_truth is not None else None), **search_metrics,}
+        "official_recall_at_k": (
+            recall_at_k(official_truth, neighbors, args.k) if official_truth is not None else None
+        ),
+        **search_metrics,
+    }
     args.output_dir.mkdir(exist_ok=True, parents=True)
     # Use a parameter hash in the filename to distinguish configurations.
     digest = sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest()[:10]
-    label = f"{dataset_name}_n{len(base)}_q{len(queries)}_k{args.k}_{metric}_{args.algorithm}_{digest}"
+    label = (
+        f"{dataset_name}_n{len(base)}_q{len(queries)}_k{args.k}_{metric}_{args.algorithm}_{digest}"
+    )
     output = args.output_dir / f"{label}.json"
     output.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(json.dumps(stats, indent=2))

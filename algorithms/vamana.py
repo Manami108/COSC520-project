@@ -1,17 +1,36 @@
-# Vamana single-layer proximity graph with greedy search and robust pruning.
+"""Vamana single-layer proximity graph with greedy search and robust pruning."""
+
 from __future__ import annotations
 import heapq
 import sys
 import numpy as np
 from .common import prepare_vectors, distances_to_query, output_distances
+from .base import ANNIndex
 
-class VamanaIndex:
-    # Initialize Vamana graph parameters.
-    # Input: metric, R (maximum out-degree), L (construction search width), alpha (pruning factor), search_L (query search width), passes, seed.
-    # Output: Initialized VamanaIndex object.
-    def __init__(self, metric: str = "euclidean", R: int = 16,
-                 L: int = 40, alpha: float = 1.2, search_L: int = 40,
-                 passes: int = 2, seed: int = 42):
+
+class VamanaIndex(ANNIndex):
+    """Vamana single-layer proximity graph (Subramanya et al., 2019).
+
+    The graph has at most R out-edges per vertex, pruned with RobustPrune(alpha);
+    queries run GreedySearch with a candidate list of size search_L.
+    """
+
+    def __init__(
+        self,
+        metric: str = "euclidean",
+        R: int = 16,
+        L: int = 40,
+        alpha: float = 1.2,
+        search_L: int = 40,
+        passes: int = 2,
+        seed: int = 42,
+    ):
+        """Initialize Vamana graph parameters.
+
+        Input: metric, R (maximum out-degree), L (construction search width), alpha (pruning
+            factor), search_L (query search width), passes, seed.
+        Output: Initialized VamanaIndex object.
+        """
         if metric not in {"euclidean", "cosine"}:
             raise ValueError("Unsupported metric")
         if R < 1 or L < R or search_L < 1 or alpha < 1 or passes < 1:
@@ -22,17 +41,31 @@ class VamanaIndex:
         self.vectors = None
         self.graph: list[list[int]] = []
         self.entry_point: int | None = None
-        
-    # Compute distances from a query to selected database vectors.
-    # Input: q (query vector), ids (database vector IDs).
-    # Output: Array of squared Euclidean or cosine distances (see common.py).
+
     def _distance(self, q: np.ndarray, ids: list[int] | np.ndarray) -> np.ndarray:
+        """Compute distances from a query to selected database vectors.
+
+        Input: q (query vector), ids (database vector IDs).
+        Output: Array of squared Euclidean or cosine distances (see common.py).
+        """
         return distances_to_query(self.vectors[ids], q, self.metric)
 
-    # Perform bounded best-first search over the graph.
-    # Input: q (query), entry (starting vertex), width (result-heap capacity), exclude (optional excluded ID), expanded (optional list to record expansions).
-    # Output: Sorted (distance, vertex ID) pairs, excluding the specified vertex; expanded is updated in place when supplied.
-    def _greedy_search(self, q: np.ndarray, entry: int, width: int, *, exclude: int | None = None, expanded: list[int] | None = None) -> list[tuple[float, int]]:
+    def _greedy_search(
+        self,
+        q: np.ndarray,
+        entry: int,
+        width: int,
+        *,
+        exclude: int | None = None,
+        expanded: list[int] | None = None,
+    ) -> list[tuple[float, int]]:
+        """Perform bounded best-first search over the graph.
+
+        Input: q (query), entry (starting vertex), width (result-heap capacity), exclude (optional
+            excluded ID), expanded (optional list to record expansions).
+        Output: Sorted (distance, vertex ID) pairs, excluding the specified vertex; expanded is
+            updated in place when supplied.
+        """
         # Initialize visited vertices and heaps using the entry vertex.
         # The frontier expands closest vertices; the best heap retains close candidates.
         seen = {entry}
@@ -68,10 +101,12 @@ class VamanaIndex:
         # Restore positive distances and IDs; omit the excluded vertex and sort.
         return sorted((-d, -v) for d, v in best if -v != exclude)
 
-    # Select nearby and diverse outgoing edges using RobustPrune.
-    # Input: vertex (reference vertex ID), candidates (potential neighbours), alpha.
-    # Output: List of at most R selected outgoing neighbour IDs.
     def _robust_prune(self, vertex: int, candidates: list[int], alpha: float) -> list[int]:
+        """Select nearby and diverse outgoing edges using RobustPrune.
+
+        Input: vertex (reference vertex ID), candidates (potential neighbours), alpha.
+        Output: List of at most R selected outgoing neighbour IDs.
+        """
         # Remove duplicate candidates and the reference vertex itself.
         ids = np.asarray(sorted(set(candidates) - {vertex}), dtype=np.int64)
         if not len(ids):
@@ -81,7 +116,7 @@ class VamanaIndex:
         # Euclidean distances are squared internally, so square alpha as well.
         # For squared Euclidean distances, alpha*d(p,u) <= d(v,u) is equivalent
         # to alpha^2*d^2(p,u) <= d^2(v,u); otherwise use alpha directly.
-        factor = alpha ** 2 if self.metric == "euclidean" else alpha
+        factor = alpha**2 if self.metric == "euclidean" else alpha
         remaining = np.ones(len(ids), dtype=bool)
         chosen = []
         # Repeat neighbour selection until no candidates remain or R is reached.
@@ -100,11 +135,13 @@ class VamanaIndex:
                 # For squared Euclidean distances, apply alpha^2*d^2(p, u) <= d^2(v, u).
                 remaining[other[pd * factor <= dv[other]]] = False
         return chosen
-    
-    # Construct and refine the Vamana proximity graph.
-    # Input: vectors (n x d database matrix).
-    # Output: Fitted VamanaIndex object with graph and entry point.
+
     def fit(self, vectors: np.ndarray) -> "VamanaIndex":
+        """Construct and refine the Vamana proximity graph.
+
+        Input: vectors (n x d database matrix).
+        Output: Fitted VamanaIndex object with graph and entry point.
+        """
         # Validate and preprocess database vectors.
         self.vectors = prepare_vectors(vectors, self.metric)
         n = len(self.vectors)
@@ -153,7 +190,9 @@ class VamanaIndex:
                 v = int(v)
                 # RobustPrune uses the expanded vertices, not just the final list.
                 expanded: list[int] = []
-                self._greedy_search(self.vectors[v], self.entry_point, min(self.L, n), exclude=v, expanded=expanded)
+                self._greedy_search(
+                    self.vectors[v], self.entry_point, min(self.L, n), exclude=v, expanded=expanded
+                )
                 # Combine current neighbours with the vertices expanded during greedy search.
                 merged = self.graph[v] + expanded
                 # Select at most R outgoing neighbours from the merged candidates.
@@ -163,25 +202,33 @@ class VamanaIndex:
                     if v not in self.graph[other]:
                         self.graph[other].append(v)
                     if len(self.graph[other]) > self.R:
-                        self.graph[other] = self._robust_prune(other, self.graph[other], pruning_alpha)
+                        self.graph[other] = self._robust_prune(
+                            other, self.graph[other], pruning_alpha
+                        )
         return self
-    
-    # Estimate vector and adjacency-list memory.
-    # Input: Stored vectors and graph adjacency lists.
-    # Output: Estimated index memory in bytes; zero before fitting.
+
     @property
     def index_bytes(self) -> int:
+        """Estimate vector and adjacency-list memory.
+
+        Input: Stored vectors and graph adjacency lists.
+        Output: Estimated index memory in bytes; zero before fitting.
+        """
         if self.vectors is None:
             return 0
         # Estimate; excludes allocations and some Python object overhead.
         # Memory estimate = vector bytes + sum(list size + sum(neighbour ID sizes)).
-        return int(self.vectors.nbytes + sum(sys.getsizeof(a) +
-                   sum(sys.getsizeof(v) for v in a) for a in self.graph))
-        
-    # Retrieve approximate nearest neighbours using greedy graph search.
-    # Input: queries (m x d matrix or single vector), k (neighbour count).
-    # Output: Two (m, k) arrays of neighbour IDs and distances.
+        return int(
+            self.vectors.nbytes
+            + sum(sys.getsizeof(a) + sum(sys.getsizeof(v) for v in a) for a in self.graph)
+        )
+
     def query(self, queries: np.ndarray, k: int = 10):
+        """Retrieve approximate nearest neighbours using greedy graph search.
+
+        Input: queries (m x d matrix or single vector), k (neighbour count).
+        Output: Two (m, k) arrays of neighbour IDs and distances.
+        """
         if self.vectors is None:
             raise RuntimeError("Call fit() first")
         if not 1 <= k <= len(self.vectors):
@@ -210,6 +257,10 @@ class VamanaIndex:
             # Sort discovered candidates by distance and ID, then retain the first k.
             selected = sorted(found)[:k]
             neighbors.append([v for _, v in selected])
-            distances.append(output_distances(np.asarray([d for d, _ in selected], dtype=np.float32), self.metric))
+            distances.append(
+                output_distances(
+                    np.asarray([d for d, _ in selected], dtype=np.float32), self.metric
+                )
+            )
         # Return the stacked neighbour ID and distance arrays.
         return np.asarray(neighbors, dtype=np.int64), np.asarray(distances, dtype=np.float32)

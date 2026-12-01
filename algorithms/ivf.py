@@ -1,15 +1,33 @@
-# Inverted File Index (IVF) with k-means-style clustering and candidate reranking.
+"""Inverted File Index (IVF) with k-means-style clustering and candidate reranking."""
+
 from __future__ import annotations
 import numpy as np
 from .common import prepare_vectors, distances_to_query, nearest, output_distances
+from .base import ANNIndex
 
-class IVFIndex:
-    # Initialize IVF parameters and empty index structures.
-    # Input: metric, n_clusters (cluster count), nprobe (initial probe count), train_size (maximum training sample), max_iter, seed.
-    # Output: Initialized IVFIndex object.
-    def __init__(self, metric: str = "euclidean", n_clusters: int = 64,
-                 nprobe: int = 4, train_size: int = 10000,
-                 max_iter: int = 15, seed: int = 42):
+
+class IVFIndex(ANNIndex):
+    """Inverted file index: k-means partitioning with nprobe-cluster search.
+
+    Each vector is stored in the inverted list of its nearest centroid; a query
+    scans only the nprobe closest lists and re-ranks those vectors exactly.
+    """
+
+    def __init__(
+        self,
+        metric: str = "euclidean",
+        n_clusters: int = 64,
+        nprobe: int = 4,
+        train_size: int = 10000,
+        max_iter: int = 15,
+        seed: int = 42,
+    ):
+        """Initialize IVF parameters and empty index structures.
+
+        Input: metric, n_clusters (cluster count), nprobe (initial probe count), train_size (maximum
+            training sample), max_iter, seed.
+        Output: Initialized IVFIndex object.
+        """
         if metric not in {"euclidean", "cosine"}:
             raise ValueError("Invalid metric")
         if n_clusters < 1 or nprobe < 1 or nprobe > n_clusters or train_size < n_clusters:
@@ -24,10 +42,12 @@ class IVFIndex:
         self.last_probe_counts = []
         self.last_candidate_counts = []
 
-    # Assign each vector to its closest centroid.
-    # Input: points (matrix of vectors) and stored centroids.
-    # Output: One int32 cluster ID per vector.
     def _assign(self, points: np.ndarray) -> np.ndarray:
+        """Assign each vector to its closest centroid.
+
+        Input: points (matrix of vectors) and stored centroids.
+        Output: One int32 cluster ID per vector.
+        """
         centroids = self.centroids
         if self.metric == "cosine":
             # For normalized vectors: cosine distance d(x, c) = 1 - x dot c.
@@ -41,10 +61,12 @@ class IVFIndex:
             dis = sq + c_sq - 2.0 * points @ centroids.T
         return np.argmin(dis, axis=1).astype(np.int32)
 
-    # Train cluster centroids and construct inverted lists.
-    # Input: vectors (n x d database matrix).
-    # Output: Fitted IVFIndex object with centroids and inverted lists.
     def fit(self, vectors: np.ndarray) -> "IVFIndex":
+        """Train cluster centroids and construct inverted lists.
+
+        Input: vectors (n x d database matrix).
+        Output: Fitted IVFIndex object with centroids and inverted lists.
+        """
         # Validate database vectors and normalize for cosine distance.
         self.vectors = prepare_vectors(vectors, self.metric)
         n, d = self.vectors.shape
@@ -64,7 +86,7 @@ class IVFIndex:
             sums = np.zeros((self.n_clusters, d), dtype=np.float64)
             # Assign training vectors in chunks to limit temporary memory.
             for start in range(0, len(train), 4096):
-                pts = train[start:start + 4096]
+                pts = train[start : start + 4096]
                 labels = self._assign(pts)
                 # Cluster count: n_j = sum_i I(label(x_i) = j).
                 np.add.at(counts, labels, 1)
@@ -91,7 +113,7 @@ class IVFIndex:
         # Output: List of vector IDs assigned to each cluster.
         inv_lists = [[] for _ in range(self.n_clusters)]
         for start in range(0, n, 8192):
-            labels = self._assign(self.vectors[start:start + 8192])
+            labels = self._assign(self.vectors[start : start + 8192])
             for offset, label in enumerate(labels):
                 inv_lists[int(label)].append(start + offset)
         # Store each inverted list as an int64 array.
@@ -100,20 +122,24 @@ class IVFIndex:
         self.last_candidate_counts = []
         return self
 
-    # Report array-based index memory.
-    # Input: Stored database, centroid and inverted-list arrays.
-    # Output: Total array bytes; zero before fitting.
     @property
     def index_bytes(self) -> int:
+        """Report array-based index memory.
+
+        Input: Stored database, centroid and inverted-list arrays.
+        Output: Total array bytes; zero before fitting.
+        """
         if self.vectors is None:
             return 0
         # Memory = database bytes + centroid bytes + sum of inverted-list bytes.
         return int(self.vectors.nbytes + self.centroids.nbytes + sum(x.nbytes for x in self.lists))
 
-    # Search nearby clusters and rerank their vectors.
-    # Input: queries (m x d matrix or single vector), k (neighbour count).
-    # Output: Two (m, k) arrays of neighbour IDs and distances.
     def query(self, queries: np.ndarray, k: int = 10):
+        """Search nearby clusters and rerank their vectors.
+
+        Input: queries (m x d matrix or single vector), k (neighbour count).
+        Output: Two (m, k) arrays of neighbour IDs and distances.
+        """
         if self.vectors is None:
             raise RuntimeError("Call fit() first")
         if not 1 <= k <= len(self.vectors):
